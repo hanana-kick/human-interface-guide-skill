@@ -157,7 +157,37 @@ export function collectBrowserView(spec){
    alerts.push({id:n.id,selector:n.selector,buttons:nodes.filter((x,i)=>x.kind==='control'&&x.role==='button'&&x.visible&&within(e,elements[i])).length});
  }
  const prominentCount=Array.isArray(spec.prominentSelectors)?new Set(spec.prominentSelectors.flatMap(sel=>match(sel)).filter(e=>nodes.find(n=>n.id===elementIds.get(e))?.onScreen)).size:undefined;
- return {id:spec.id,unit:'css-px',viewport:bounds,geometryComplete:!limitations.includes('DOM capture exceeded 5000 elements'),nodes,groups,alerts,prominentCount,limitations,
+
+ // Full logical DOM snapshot, including hidden/inactive nodes and open
+ // shadow roots. It complements (does not replace) the geometry collector.
+ const domNodes=[],domSeen=new Set(),domLimitations=[];
+ const attrs=['id','class','role','type','name','title','alt','placeholder','for','tabindex','disabled','hidden','inert','open','lang','dir','required','readonly','multiple','checked','selected','aria-label','aria-labelledby','aria-describedby','aria-hidden','aria-live','aria-atomic','aria-busy','aria-disabled','aria-checked','aria-selected','aria-expanded','aria-controls','aria-current','aria-pressed','aria-modal','aria-invalid','aria-required','aria-orientation','aria-haspopup','aria-valuemin','aria-valuemax','aria-valuenow','aria-valuetext','aria-level','aria-posinset','aria-setsize','aria-roledescription'];
+ const styles=['display','visibility','opacity','position','zIndex','boxSizing','width','height','minWidth','maxWidth','minHeight','maxHeight','paddingTop','paddingRight','paddingBottom','paddingLeft','marginTop','marginRight','marginBottom','marginLeft','rowGap','columnGap','alignItems','alignSelf','justifyContent','flexDirection','flexWrap','gridTemplateColumns','gridTemplateRows','overflowX','overflowY','textAlign','whiteSpace','textOverflow','fontSize','fontWeight','fontFamily','lineHeight','letterSpacing','color','backgroundColor','backgroundImage','borderTopWidth','borderRightWidth','borderBottomWidth','borderLeftWidth','borderRadius','boxShadow','outlineStyle','outlineColor','outlineWidth','transform','objectFit','pointerEvents','cursor','writingMode','direction'];
+ function visitDom(e,pid,depth,relation='child'){
+   if(!(e instanceof Element)||domSeen.has(e))return;
+   if(['script','style','template','noscript','head'].includes(e.localName))return;
+   domSeen.add(e);
+   if(domNodes.length>=12000){if(!domLimitations.includes('DOM node limit exceeded'))domLimitations.push('DOM node limit exceeded');return;}
+   if(depth>128){domLimitations.push('DOM depth limit exceeded at '+selector(e));return;}
+   const id='d'+domNodes.length,st=getComputedStyle(e),r=rect(e.getBoundingClientRect());
+   const attributes=Object.fromEntries(attrs.filter(k=>e.hasAttribute(k)).map(k=>[k,e.getAttribute(k).slice(0,1000)]));
+   const direct=Array.from(e.childNodes).filter(n=>n.nodeType===Node.TEXT_NODE).map(n=>n.textContent).join(' ').replace(/\s+/g,' ').trim();
+   if(direct.length>2000)domLimitations.push('Direct text truncated at '+selector(e));
+   const state={focused:e.getRootNode().activeElement===e,disabled:e.matches(':disabled,[aria-disabled="true"]')||!!e.closest('[inert]'),visible:st.display!=='none'&&st.visibility==='visible'&&Number(st.opacity)>0&&r.width>0&&r.height>0};
+   if(typeof e.checked==='boolean')state.checked=e.checked;
+   if(typeof e.selected==='boolean')state.selected=e.selected;
+   if(typeof e.open==='boolean')state.open=e.open;
+   const n={id,parentId:pid,relation,depth,selector:selector(e),geometryNodeId:elementIds.get(e)??null,tag:e.localName,role:role(e),text:e.matches('input[type="password"]')?'':direct.slice(0,2000),attributes,style:Object.fromEntries(styles.map(k=>[k,st[k]])),rect:r,state,scroll:{x:e.scrollLeft,y:e.scrollTop,width:e.scrollWidth,height:e.scrollHeight,clientWidth:e.clientWidth,clientHeight:e.clientHeight}};
+   domNodes.push(n);
+   // Preserve logical children AND shadow-root children, instead of dropping
+   // light DOM nodes that are not currently assigned to a slot.
+   for(const child of e.children)visitDom(child,id,depth+1);
+   if(e.shadowRoot)for(const child of e.shadowRoot.children)visitDom(child,id,depth+1,'shadow');
+ }
+ visitDom(document.documentElement,null,0);
+ const domTree={version:1,kind:'dom',nodes:domNodes,limitations:domLimitations,complete:domLimitations.length===0};
+
+ return {id:spec.id,unit:'css-px',viewport:bounds,domTree,geometryComplete:!limitations.includes('DOM capture exceeded 5000 elements'),nodes,groups,alerts,prominentCount,limitations,
    horizontalOverflow:Math.max(0,Math.max(document.documentElement.scrollWidth,document.body.scrollWidth)-document.documentElement.clientWidth),
    capturedAt:new Date().toISOString(),captureMethod:'rendered-dom',devicePixelRatio,scroll:{x:scrollX,y:scrollY}};
 }
@@ -214,6 +244,21 @@ async function act(page,step){
  else if(step.action==='waitHidden')await l.waitFor({state:'hidden',timeout});
  else throw Error('Unsupported action '+step.action);
 }
+async function snapshotFrame(page,spec,out,name){
+ const frame=await page.evaluate(collectBrowserView,spec);
+ let ariaSnapshot=null,ariaError=null;
+ try{ariaSnapshot=await page.locator('body').ariaSnapshot({timeout:5000});}
+ catch(e){ariaError=e.message;}
+ const screenshot=await shot(page,out,name);
+ const after=await page.evaluate(collectBrowserView,spec);
+ const stable=hash(frame.domTree)===hash(after.domTree)&&hash(frame.viewport)===hash(after.viewport);
+ frame.domTree.accessibility=ariaSnapshot;
+ if(ariaError)frame.domTree.accessibilityError=ariaError;
+ frame.captureConsistent=stable;
+ if(!stable)frame.limitations=[...(frame.limitations||[]),'DOM changed between visual capture and the surrounding observations; recapture a stable state'];
+ frame.screenshot=screenshot;
+ return frame;
+}
 async function shot(page,out,name){
  const path=name+'.png',data=await page.screenshot({path:join(out,path),animations:'allow',timeout:15000});
  return {path,sha256:hash(data),bytes:data.length};
@@ -247,8 +292,7 @@ export async function capture(plan,{out,allowRemote=false,browserName='chromium'
    for(const v of plan.views){
      let context;
      try{const opened=await pageFor(v);context=opened.context;const page=opened.page;
-       const observed=await page.evaluate(collectBrowserView,v);
-       observed.screenshot=await shot(page,dir,'view-'+v.id);
+       const observed=await snapshotFrame(page,v,dir,'view-'+v.id);
        evidence.views.push(observed);
      }catch(e){evidence.views.push({id:v.id,error:e.message});}
      finally{await context?.close();}
@@ -261,7 +305,9 @@ export async function capture(plan,{out,allowRemote=false,browserName='chromium'
          if(step.observe){
            const values={},probeErrors={};
            for(const [name,p] of Object.entries(step.probes)){try{values[name]=await probe(page,p);}catch(e){probeErrors[name]=e.message;}}
-           entry.checkpoints.push({name:step.observe,index,values,probeErrors,screenshot:await shot(page,dir,'scenario-'+s.id+'-'+step.observe)});
+           const baseView=plan.views.find(v=>v.id===s.view);
+           const frame=await snapshotFrame(page,{...baseView,groups:[]},dir,'scenario-'+s.id+'-'+step.observe);
+           entry.checkpoints.push({name:step.observe,index,values,probeErrors,screenshot:frame.screenshot,frame});
          }else await act(page,step);
          event.ok=true;
        }

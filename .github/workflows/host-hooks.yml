@@ -1,0 +1,46 @@
+name: Real agent host hooks
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'skills/human-interface-guidelines/scripts/**'
+      - 'tests/host-hooks.integration.mjs'
+      - '.github/workflows/host-hooks.yml'
+  pull_request:
+    paths:
+      - 'skills/human-interface-guidelines/scripts/**'
+      - 'tests/host-hooks.integration.mjs'
+      - '.github/workflows/host-hooks.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual-hosts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: latest
+          allow-alpha: false
+          package-manager-cache: false
+      - name: Install actual host executables and fixture dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/hig-host-fixture" --no-audit --no-fund @openai/codex @anthropic-ai/claude-code playwright pngjs
+          "$RUNNER_TEMP/hig-host-fixture/node_modules/.bin/playwright" install chromium
+          "$RUNNER_TEMP/hig-host-fixture/node_modules/.bin/codex" --version
+          "$RUNNER_TEMP/hig-host-fixture/node_modules/.bin/claude" --version
+      - name: Actual SessionStart and Stop lifecycle with local model fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HIG_CODEX_BIN="$RUNNER_TEMP/hig-host-fixture/node_modules/.bin/codex"
+          export HIG_CLAUDE_BIN="$RUNNER_TEMP/hig-host-fixture/node_modules/.bin/claude"
+          export HIG_PLAYWRIGHT_MODULE="$RUNNER_TEMP/hig-host-fixture/node_modules/playwright"
+          export HIG_PNGJS_MODULE="$RUNNER_TEMP/hig-host-fixture/node_modules/pngjs"
+          node tests/host-hooks.integration.mjs

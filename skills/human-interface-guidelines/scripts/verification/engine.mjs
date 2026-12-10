@@ -109,7 +109,7 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
      const observed=v.groups.find(x=>x.id===g.id);
      const members=observed?.members?.map(id=>byId.get(id));
      const t=[g.id];
-     if(!members||members.length!==g.members.length||members.some(n=>!n||n.visible===false||n.onScreen===false)){coverage.push({scope:'group',id:v.id+'/'+g.id,status:'INCONCLUSIVE',reason:'Not all declared elements were captured and visible'});continue;}
+     if(!members||new Set(observed.members).size!==g.members.length||members.length!==g.members.length||members.some(n=>!n||n.visible===false||n.onScreen===false)){coverage.push({scope:'group',id:v.id+'/'+g.id,status:'INCONCLUSIVE',reason:'Not all declared elements were captured and visible'});continue;}
      const r=members.map(n=>n.rect),axis=g.axis,pos=axis==='x'?'x':'y',sz=axis==='x'?'width':'height',tol=g.tolerance??TOL;
      const sorted=[...r].sort((a,b)=>a[pos]-b[pos]);
      const gaps=sorted.slice(1).map((x,i)=>x[pos]-(sorted[i][pos]+sorted[i][sz]));
@@ -131,7 +131,7 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
    }
    // No universal 8/16/24pt gap threshold. Unclassified touching independent
    // siblings are review candidates; joined segmented controls are excluded.
-   for(const g of v.groups.filter(x=>x.inferred===true)){
+   for(const g of v.groups.filter(x=>x.inferred===true&&Array.isArray(x.members)&&['x','y'].includes(x.axis))){
      if((p.groups||[]).some(x=>v.groups.find(y=>y.id===x.id)?.members?.some(id=>g.members.includes(id))))continue;
      const ms=g.members.map(id=>byId.get(id)).filter(n=>n&&n.onScreen!==false&&n.visible!==false);
      if(ms.length<2)continue;
@@ -165,7 +165,7 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
    }
    if(!traceValid){finding(s.rule,'INCONCLUSIVE',where,'Checkpoint probes or screenshot evidence missing',null,'All planned checkpoints');continue;}
    const val=(p,k)=>phase.get(p)?.values?.[k];
-   const phases=(...names)=>names.every((x,i)=>phase.has(x)&&(!i||phase.get(x).index>phase.get(names[i-1]).index&&e.events.slice(phase.get(names[i-1]).index+1,phase.get(x).index).some(ev=>['click','fill','press','down','up','scroll'].includes(ev.action))));
+   const phases=(...names)=>names.every((x,i)=>phase.has(x)&&(!i||phase.get(x).index>phase.get(names[i-1]).index&&e.events.slice(phase.get(names[i-1]).index+1,phase.get(x).index).some(ev=>['click','fill','press','down','up','scroll',...(['UX-PROGRESS','UX-PROGRESS-VALUE'].includes(s.rule)?['waitVisible','waitHidden']:[])].includes(ev.action))));
    let pass=null,message=ruleFor(s.rule).title;
    const all=(...values)=>values.every(actual);
    const b=(p,k)=>bool(val(p,k));
@@ -236,6 +236,7 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
    const src=sourceFor(id);
    if(!['matched','reviewed-by-plan'].includes(src.state))coverage.push({scope:'source',id,status:'INCONCLUSIVE',reason:'Current local HIG section not matched: '+src.state,url:src.url});
  }
+ if(plan.higSnapshotId&&plan.higSnapshotId!==sources.snapshotId)coverage.push({scope:'source',id:'snapshot',status:'INCONCLUSIVE',reason:'HIG snapshot changed since the plan was pinned; review changed guidance before judging'});
  const required=new Set(plan.requiredRules||[]);
  for(const id of required)if(!results.some(r=>r.rule===id&&r.status!=='NOT_APPLICABLE'))coverage.push({scope:'rule',id,status:'INCONCLUSIVE',reason:'Required rule has no applicable evidence'});
  if(!(plan.scenarios||[]).length)coverage.push({scope:'UX',id:'behavior',status:'INCONCLUSIVE',reason:'No interaction scenarios planned/executed'});

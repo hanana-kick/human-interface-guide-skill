@@ -74,7 +74,7 @@ export function collectBrowserView(spec){
    const x=Math.min(...rs.map(r=>r.x)),y=Math.min(...rs.map(r=>r.y));
    return {x,y,width:Math.max(...rs.map(r=>r.x+r.width))-x,height:Math.max(...rs.map(r=>r.y+r.height))-y};
  }
- const activeModals=Array.from(document.querySelectorAll('dialog[open],[role="dialog"][aria-modal="true"],[role="alertdialog"][aria-modal="true"]')).filter(e=>e.getBoundingClientRect().width>0&&getComputedStyle(e).visibility==='visible');
+ const activeModals=Array.from(document.querySelectorAll('dialog:modal,[role="dialog"][aria-modal="true"],[role="alertdialog"][aria-modal="true"]')).filter(e=>e.getBoundingClientRect().width>0&&getComputedStyle(e).visibility==='visible');
  const modal=activeModals.at(-1);
  function layerOf(e){
    for(let p=e;p;p=parent(p)){
@@ -82,9 +82,9 @@ export function collectBrowserView(spec){
    }
    return 'document';
  }
- function clip(e,rs){
+ function clip(e,rs,frameOnly=false){
    for(const r of rs){
-     for(let p=e;p&&p!==document.documentElement&&p!==document.body;p=parent(p)){
+     for(let p=frameOnly?parent(e):e;p&&p!==document.documentElement&&p!==document.body;p=parent(p)){
        const s=getComputedStyle(p),b=p.getBoundingClientRect();
        const left=b.left+p.clientLeft,top=b.top+p.clientTop;
        // Scrollable content may become visible on scroll. Only non-scroll clipping
@@ -112,7 +112,8 @@ export function collectBrowserView(spec){
    const active=!modal||within(modal,e);
    const n={id,parentId:pid,selector:selector(e),role:ro,kind,rect:r,visible,onScreen,enabled,layer:layerOf(e),hasText:tr.length>0,textRects:tr,font:{size:parseFloat(s.fontSize),weight:parseInt(s.fontWeight,10)||400,family:s.fontFamily,lineHeight:s.lineHeight}};
    if(kind==='text'||kind==='control'){
-     Object.assign(n,clip(e,kind==='control'?[r,...tr]:tr));
+     const textClip=clip(e,tr),frameClip=kind==='control'?clip(e,[r],true):{clipped:false};
+     Object.assign(n,textClip.clipped?textClip:frameClip);
      if(tr.length)n.contrast=contrast(e,s,textUnion(tr,r));
    }
    if(kind==='control'&&active&&enabled&&onScreen&&s.pointerEvents!=='none'&&r.width>0&&r.height>0){
@@ -230,7 +231,7 @@ export async function capture(plan,{out,allowRemote=false,browserName='chromium'
    const u=safeURL(v.url,allowRemote);
    const context=await browser.newContext({viewport:v.viewport||{width:1280,height:800},colorScheme:v.appearance||'light',locale:v.locale||'en-US',reducedMotion:v.reducedMotion?'reduce':'no-preference'});
    try{
-     await context.route('**/*',route=>{const req=route.request();if(req.isNavigationRequest()&&req.frame()===req.frame().page().mainFrame()&&new URL(req.url()).origin!==u.origin)return route.abort();return route.continue();});
+     await context.route('**/*',route=>{const req=route.request();if(req.isNavigationRequest()&&new URL(req.url()).origin!==u.origin)return route.abort();return route.continue();});
      const page=await context.newPage();
      page.setDefaultTimeout(5000);
      const response=await page.goto(u.href,{waitUntil:'domcontentloaded',timeout:15000});

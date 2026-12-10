@@ -11,12 +11,12 @@ export function validatePlan(plan,ruleMap,platforms){
  if(!Array.isArray(plan.views)||!plan.views.length)throw Error('Plan requires at least one view');
  const ids=new Set(),scenarios=new Set();
  for(const v of plan.views){
-   if(!id.test(v.id)||ids.has(v.id))throw Error('Invalid or duplicate view ID: '+v.id);
+   if(typeof v.id!=='string'||!id.test(v.id)||ids.has(v.id))throw Error('Invalid or duplicate view ID: '+v.id);
    ids.add(v.id);
    if(v.viewport&&(!finite(v.viewport.width)||!finite(v.viewport.height)||v.viewport.width<=0||v.viewport.height<=0))throw Error('Invalid viewport: '+v.id);
    const groupIds=new Set();
    for(const g of v.groups||[]){
-     if(!id.test(g.id)||groupIds.has(g.id)||!['x','y'].includes(g.axis))throw Error('Invalid or duplicate group: '+g.id);
+     if(typeof g.id!=='string'||!id.test(g.id)||groupIds.has(g.id)||!['x','y'].includes(g.axis))throw Error('Invalid or duplicate group: '+g.id);
      groupIds.add(g.id);
      if(!Array.isArray(g.members)||g.members.length<2||g.members.some(x=>typeof x!=='string')||new Set(g.members).size!==g.members.length)throw Error('Group needs distinct members: '+g.id);
      for(const k of ['gap','minGap','inset','tolerance'])if(own(g,k)&&(!finite(g[k])||g[k]<0))throw Error('Invalid group '+k);
@@ -27,11 +27,11 @@ export function validatePlan(plan,ruleMap,platforms){
  }
  const ext=new Map();
  for(const x of plan.additionalRules||[]){
-   if(!id.test(x.id)||ruleMap.has(x.id)||ext.has(x.id)||!x.topic||!x.heading||!x.requirement)throw Error('Additional rule needs unique ID, HIG topic, heading, requirement');
+   if(typeof x.id!=='string'||!id.test(x.id)||ruleMap.has(x.id)||ext.has(x.id)||!x.topic||!x.heading||!x.requirement)throw Error('Additional rule needs unique ID, HIG topic, heading, requirement');
    ext.set(x.id,x);
  }
  for(const s of plan.scenarios||[]){
-   if(!id.test(s.id)||scenarios.has(s.id)||!ids.has(s.view)||(!ruleMap.has(s.rule)&&!ext.has(s.rule)))throw Error('Invalid scenario '+s.id);
+   if(typeof s.id!=='string'||!id.test(s.id)||scenarios.has(s.id)||!ids.has(s.view)||(!ruleMap.has(s.rule)&&!ext.has(s.rule)))throw Error('Invalid scenario '+s.id);
    if(!Array.isArray(s.steps)||!s.steps.length)throw Error('Scenario needs steps: '+s.id);
    const names=new Set();
    for(const step of s.steps){
@@ -44,6 +44,8 @@ export function validatePlan(plan,ruleMap,platforms){
    if(ext.has(s.rule)&&(!Array.isArray(s.assertions)||!s.assertions.length))throw Error('Additional rules require assertions');
    scenarios.add(s.id);
  }
+ for(const r of plan.requiredRules||[])if(!ruleMap.has(r)&&!ext.has(r))throw Error('Unknown required rule: '+r);
+ if(own(plan,'higSnapshotId')&&(typeof plan.higSnapshotId!=='string'||!plan.higSnapshotId))throw Error('Invalid HIG snapshot ID');
  return plan;
 }
 export function validateEvidence(plan,evidence){
@@ -54,9 +56,9 @@ export function validateEvidence(plan,evidence){
    if(!plan.views.some(p=>p.id===v.id))throw Error('Unexpected evidence view: '+v.id);
    if(v.error)continue;
    if(!['css-px','pt','px','dp'].includes(v.unit)||!rectValid(v.viewport)||!Array.isArray(v.nodes)||!Array.isArray(v.groups))throw Error('Invalid view observation: '+v.id);
-   const nodes=new Set();
-   for(const n of v.nodes){if(typeof n.id!=='string'||nodes.has(n.id)||!rectValid(n.rect))throw Error('Invalid node in '+v.id);nodes.add(n.id);}
-   for(const n of v.nodes){if(n.parentId!=null&&!nodes.has(n.parentId))throw Error('Missing parent for '+n.id);const seen=new Set([n.id]);let p=n.parentId;while(p!=null){if(seen.has(p))throw Error('Cyclic parent chain');seen.add(p);p=v.nodes.find(x=>x.id===p)?.parentId;}}
+   const nodes=new Map();
+   for(const n of v.nodes){if(typeof n.id!=='string'||nodes.has(n.id)||!rectValid(n.rect))throw Error('Invalid node in '+v.id);nodes.set(n.id,n);}
+   for(const n of v.nodes){if(n.parentId!=null&&!nodes.has(n.parentId))throw Error('Missing parent for '+n.id);const seen=new Set([n.id]);let p=n.parentId;while(p!=null){if(seen.has(p))throw Error('Cyclic parent chain');seen.add(p);p=nodes.get(p)?.parentId;}}
  }
  for(const s of evidence.scenarios)if(!plan.scenarios?.some(p=>p.id===s.id))throw Error('Unexpected scenario evidence: '+s.id);
  return evidence;

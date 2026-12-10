@@ -1,5 +1,5 @@
 import { readFile,writeFile,mkdir,readdir } from 'node:fs/promises';
-import { resolve,join } from 'node:path';
+import { resolve,join,dirname } from 'node:path';
 import { hash,rectValid,own,stable,validatePlan } from './contract.mjs';
 import { platforms,ruleMap } from './rules.mjs';
 import { buildCorpus,materializeUnits } from './corpus.mjs';
@@ -242,7 +242,7 @@ export async function fullAudit(plan,evidencePath,dir,{workspace,client,baseRepo
  const auto=baseReport?.verdict??'INCONCLUSIVE';
  const verdict=auto==='FAIL'||counts.FAIL?'FAIL':auto!=='PASS'||counts.PENDING||counts.INCONCLUSIVE||missingCaptures.length||missingTraces.length||!counts.PASS?'INCONCLUSIVE':'PASS';
  const report={version:1,verdict,scope:plan.scope,platform:plan.platform,binding:i.binding,scopeLimit:'All synchronized HIG source units are accounted for, but verdict applies only to declared features/views/scenarios. Agent visual interpretation and applicability are not independently guaranteed by software. This is not Apple certification.',automaticVerdict:auto,automaticCounts:baseReport?.counts??null,corpus:i.corpus.counts,counts,coverage:{submittedUnits:decisions.size,totalUnits:i.corpus.units.length,pendingUnits:counts.PENDING,inconclusiveUnits:counts.INCONCLUSIVE,allUnitsDisposed:counts.PENDING===0},captures,missingCaptures,missingTraces,reviewFiles:files,unresolvedSourceLinks:i.corpus.unresolvedLinks,records};
- const path=resolve(out||join(dir,'full-report.json'));await writeJSON(path,report);
+ const path=resolve(out||join(dir,'full-report.json'));await mkdir(dirname(path),{recursive:true,mode:0o700});await writeJSON(path,report);
  const ordered=[...issues.filter(r=>r.status==='FAIL'),...issues.filter(r=>r.status==='INCONCLUSIVE'),...issues.filter(r=>r.status==='PENDING')];
  return {reportPath:path,verdict,scope:plan.scope,scopeLimit:report.scopeLimit,binding:i.binding,automaticVerdict:auto,corpus:report.corpus,counts,coverage:report.coverage,missingCaptures,missingTraces,findings:ordered.slice(0,30),totalFindings:issues.length,report};
 }

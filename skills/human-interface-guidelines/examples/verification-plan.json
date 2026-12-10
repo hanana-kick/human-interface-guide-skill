@@ -102,5 +102,31 @@
         }
       ]
     }
-  ]
+  ],
+  "higSnapshotId": "REPLACE_WITH_ACTUAL_SNAPSHOT_ID",
+  "reviewScope": {
+    "features": [
+      {
+        "id": "settings-layout",
+        "description": "Settings screen and its action row in desktop and mobile states",
+        "state": "present",
+        "views": [
+          "settings-desktop",
+          "settings-mobile"
+        ],
+        "scenarios": []
+      },
+      {
+        "id": "notification-setting",
+        "description": "Notification switch behavior",
+        "state": "present",
+        "views": [
+          "settings-desktop"
+        ],
+        "scenarios": [
+          "notification-toggle"
+        ]
+      }
+    ]
+  }
 }

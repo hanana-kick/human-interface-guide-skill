@@ -27,7 +27,7 @@ export async function audit(plan,evidencePath,{workspace,out,client}={}){
  validatePlan(plan,ruleMap,platforms);
  const {evidence}=await loadVerifiedEvidence(plan,evidencePath),base=dirname(resolve(evidencePath));
  const sources=await bindSources({workspace,platform:plan.platform,additional:plan.additionalRules||[],client});
- const report=evaluate(plan,evidence,sources),path=resolve(out||join(base,'report.json'));
+ const measured=evaluate(plan,evidence,sources),report={...measured,stage:'automatic-checks-only',finalVerdict:measured.verdict==='FAIL'?'FAIL':'INCONCLUSIVE',completion:'Complete source review and paired visual/DOM evidence are required for the final verdict.'},path=resolve(out||join(base,'automatic-report.json'));
  await mkdir(dirname(path),{recursive:true,mode:0o700});await writeFile(path,JSON.stringify(report,null,2)+'\n',{mode:0o600});
  return {reportPath:path,verdict:report.verdict,scope:report.scope,scopeLimit:report.scopeLimit,counts:report.counts,higSnapshot:report.higSnapshot,coverage:report.coverage,findings:report.findings.slice(0,40),totalFindings:report.findings.length,report};
 }

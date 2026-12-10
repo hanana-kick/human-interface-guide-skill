@@ -55,25 +55,29 @@ node scripts/hig.mjs hook-config claude-code
 
 Merge the printed `hooks.SessionStart` entry into your agent's existing configuration and approve it through the host's hook trust mechanism. Codex uses `~/.codex/hooks.json` or project `.codex/hooks.json`; Claude Code uses `~/.claude/settings.json` or project `.claude/settings.json`. The generator does not overwrite settings or register automatically. Use `node scripts/hig.mjs hook` from other agents' lifecycle hooks. See [hook registration](skills/human-interface-guidelines/references/hooks.md).
 
-## Verify a real interface
+## Verify the complete HIG corpus against a real interface
 
-The verification module checks **32 rule types** (16 UI and 16 UX). It binds them to original HIG sections in the synchronized corpus. It distinguishes Apple recommendations, derived checks, project layout contracts, and cross-platform adaptations. Native logical points and web CSS pixels are not interchangeable.
-
-- UI: unintended overlap/clipping/overflow, safe area, spacing, alignment, insets, equal size, typography, control dimensions, hit regions and obstruction, contrast, image aspect ratio and action prominence.
-- UX: press feedback, tab navigation/state/availability, toggles, modal dismissal/blocking/draft protection, alerts and undo, progress, errors, segmented controls and menu depth.
-- Geometry and actual interaction checkpoints produce findings with measured values, expected values, selectors or targets, screenshot paths and original HIG links. Missing or invalid evidence cannot count as a pass.
+The verification scope is **all synchronized HIG source text and indexed media**, not a fixed list of 32 rules. The existing 32 UI/UX checks remain an automatic measurement layer. Every source unit must also receive an explicit applicability disposition; applicable requirements need separately recorded screenshot observations and exact runtime DOM/view-tree facts. Interaction rules additionally require ordered before/after observations and real actions.
 
 From the installed skill directory:
 
 ```sh
-node scripts/verify.mjs rules --platform web
-node scripts/verify.mjs inventory layout buttons tab-bars
+node scripts/verify.mjs corpus --out /path/to/hig-corpus.json
 node scripts/verify.mjs run /path/to/plan.json /path/to/evidence
+node scripts/verify.mjs review-batch /path/to/evidence/full-review --limit 30
+# Submit bound review batches to full-review/reviews/ after actual inspection.
+node scripts/verify.mjs full-audit /path/to/plan.json /path/to/evidence/evidence.json /path/to/evidence/full-review
 ```
 
-The last command uses the target project's Playwright installation (or an explicitly supplied installed module through `HIG_PLAYWRIGHT_MODULE`) to capture a running web app and execute planned user actions. Install Playwright/Chromium in the target's existing test environment when necessary. The verifier itself is dependency-free. For native apps and other runtime tools, import real observations with the same schema and run `audit`. The built-in browser adapter does not capture native Apple views.
+- `corpus` indexes every authored Markdown block, table row, list item and all media metadata, plus unresolved source links. It checks source-line accounting; it does not semantically translate every recommendation into a deterministic rule.
+- `run` captures actual screenshots and DOM trees at each view/checkpoint, runs the automatic checks, and initializes the review. It never reports final PASS by itself.
+- `review-batch` returns pending source units and paths to the matching evidence. The agent must actually inspect both the screenshot and the structural tree, interpret the original guideline, and submit review decisions. Media bytes remain on-demand.
+- `full-audit` checks the exact snapshot, plan, evidence digest, source coverage, actual screenshot hashes, source partitions, DOM fact values, feature-state coverage and ordered interaction traces. Any pending or unresolved unit blocks a final PASS.
+- For a native or external inspector, capture actual runtime evidence with the same contract and use `review-init`. The web adapter uses the target project's Playwright installation; core verification and review commands are dependency-free.
 
-Read [verification](skills/human-interface-guidelines/references/verification.md) and the [example plan](skills/human-interface-guidelines/examples/verification-plan.json). The agent must inspect real screenshots, add checks for applicable HIG guidance outside the built-in rules, and repair/retest authorized implementation work. No blanket HIG conformity claim is made.
+See [complete verification workflow](skills/human-interface-guidelines/references/full-review.md), [runtime adapter reference](skills/human-interface-guidelines/references/verification.md), and [example plan](skills/human-interface-guidelines/examples/verification-plan.json).
+
+This is complete **source coverage with agent-assisted review**, not a claim that arbitrary HIG guidance is fully decidable by DOM mathematics. The code checks the binding and completeness of evidence; a vision-capable reviewer must make the actual visual judgment. Native/system-only behavior and unavailable surfaces require real additional observations or remain unresolved.
 
 ## Storage
 

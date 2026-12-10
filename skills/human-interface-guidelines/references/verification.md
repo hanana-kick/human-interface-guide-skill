@@ -1,4 +1,6 @@
-# Evidence-based UI and UX verification
+# Runtime observation and deterministic checks
+
+**This document describes the automatic measurement layer, not the final verification boundary.** Read [complete corpus review](full-review.md) for the mandatory all-HIG review workflow, paired screenshot/DOM evidence, and final gate. The 32 built-in checks are a subset. A report from audit is automatic-only; the CLI does not return final PASS until full-audit.
 
 This verifier detects defects in the rendered interface and deviations from HIG interaction patterns. It does not evaluate artistic beauty or claim that actual humans find an interface convenient. A rule's source is the local synchronized Apple document; a scoped pass is not a certification of full HIG compliance.
 
@@ -24,9 +26,9 @@ node scripts/verify.mjs run /path/to/plan.json /path/to/evidence
 
 `rules` returns the built-in catalog and source bindings (including applicable Apple point thresholds). `inventory` lists candidate guideline paragraphs by source section/line for selected topics; it is a discovery aid, not exhaustive rule extraction. Read the full relevant original paragraphs and their exceptions. `collector` prints a self-contained browser evaluation function for hosts with their own runtime browser tools.
 
-`capture` produces evidence.json and screenshots. `audit` validates the plan hash, actual screenshot files, observed geometry and action checkpoints; it writes report.json (or --out). `run` combines them. All reading/binding/auditing operations are local; they never refresh HIG. Options: --workspace for a custom local HIG corpus; --browser chromium|firefox|webkit for capture; --allow-remote only for a specifically authorized isolated remote test target. Default capture accepts loopback URLs. It uses a fresh browser context for each view and scenario, blocks cross-origin navigation, and does not run arbitrary application JavaScript from the plan. Do not test destructive behavior against live user data. Use disposable fixtures, a test account and seeded records. Capture and report files remain local and can contain private test data; do not commit them.
+`capture` produces evidence.json and screenshots. `audit` validates the plan hash, actual screenshot files, observed geometry and action checkpoints; it writes report.json (or --out). `run` combines capture and automatic checks, then initializes the full-corpus review. A pinned source and reviewScope feature inventory are required for run; see full-review.md. All reading/binding/auditing operations are local; they never refresh HIG. Options: --workspace for a custom local HIG corpus; --browser chromium|firefox|webkit for capture; --allow-remote only for a specifically authorized isolated remote test target. Default capture accepts loopback URLs. It uses a fresh browser context for each view and scenario, blocks cross-origin navigation, and does not run arbitrary application JavaScript from the plan. Do not test destructive behavior against live user data. Use disposable fixtures, a test account and seeded records. Capture and report files remain local and can contain private test data; do not commit them.
 
-Exit codes: 0 scoped PASS or successful utility; 1 measured defect; 2 incomplete evidence or unresolved review; 3 invalid plan, input or execution error.
+Exit codes: 0 final scoped PASS or successful utility; 1 measured defect; 2 incomplete evidence or unresolved review (including automatic-only success); 3 invalid plan, input or execution error.
 
 ### Browser setup
 
@@ -141,4 +143,4 @@ Built-in rule IDs and their sources are listed by rules; the source matcher chec
 - INCONCLUSIVE / NOT_TESTED: insufficient or missing evidence; never silently convert to PASS.
 - NOT_APPLICABLE: scoped exclusion with reason.
 
-The summary's verdict is limited to the plan. Review the full report.json including coverage, ruleCoverage, exceptions, and results; the CLI displays at most 40 findings. A scoped PASS doesn't claim that all HIG articles, visual surfaces, tasks, accessibility settings or platforms were tested. Use the screenshots and additional checks for the rest. The skill cannot claim actual human satisfaction from these tests.
+The automatic report's internal verdict is limited to measured checks in the plan. Its finalVerdict and the audit CLI remain incomplete until full-audit. Review the full report.json including coverage, ruleCoverage, exceptions, and results; the CLI displays at most 40 findings. A scoped PASS doesn't claim that all HIG articles, visual surfaces, tasks, accessibility settings or platforms were tested. Use the screenshots and additional checks for the rest. The skill cannot claim actual human satisfaction from these tests.

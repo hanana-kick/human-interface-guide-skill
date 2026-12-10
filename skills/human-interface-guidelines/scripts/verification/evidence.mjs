@@ -88,7 +88,7 @@ export function frameIndex(plan,evidence){
 export function verifiedTrace(plan,evidence,scenarioId,frames){
  const p=plan.scenarios?.find(s=>s.id===scenarioId),s=evidence.scenarios.find(x=>x.id===scenarioId);
  if(!p||!s||s.error||!Array.isArray(s.events)||s.events.length!==p.steps.length||!Array.isArray(s.checkpoints))return null;
- if(s.events.some((e,i)=>e.index!==i||e.ok!==true||e.action!==(p.steps[i].observe?'observe':p.steps[i].action)||(!p.steps[i].observe&&e.selector!==(p.steps[i].selector??null))))return null;
+ if(s.events.some((e,i)=>e.index!==i||e.ok!==true||e.action!==(p.steps[i].observe?'observe':p.steps[i].action)||(!p.steps[i].observe&&e.selector!==(p.steps[i].selector??null))||(e.action==='clickAt'&&(e.x!==p.steps[i].x||e.y!==p.steps[i].y))))return null;
  const points=[];
  for(let i=0;i<p.steps.length;i++){
    const step=p.steps[i];if(!step.observe)continue;
@@ -97,7 +97,7 @@ export function verifiedTrace(plan,evidence,scenarioId,frames){
    points.push({frame:f.id,index:i});
  }
  if(points.length<2)return null;
- const actual=new Set(['click','fill','press','down','up','scroll']);
+ const actual=new Set(['click','clickAt','fill','press','down','up','scroll']);
  if(!s.events.some(e=>e.index>points[0].index&&e.index<points.at(-1).index&&actual.has(e.action)))return null;
  return {scenarioId,viewId:p.view,points,events:s.events};
 }

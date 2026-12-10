@@ -49,7 +49,20 @@ test('source splitter accounts for every authored line, including list continuat
  assert.ok(r.units.some(x=>x.kind==='code-block'&&x.lineEnd-x.lineStart===3));
  assert.equal(new Set(r.units.map(x=>x.id)).size,r.units.length);
 });
-test('every source unit is included and pending units block a final pass',async t=>{
+function requireWork(result,action,pattern){
+ assert.equal(result.ready,false);
+ assert.equal(Object.hasOwn(result,'verdict'),false,'An unexecuted operation is not a verification result');
+ assert.ok(result.remainingWork>0);
+ assert.ok(result.nextActions.some(w=>(!action||w.action===action)&&(!pattern||pattern.test(w.reason))),JSON.stringify(result.nextActions));
+}
+function assertFinal(result,verdict){
+ assert.equal(result.ready,true);
+ assert.equal(result.remainingWork,0);
+ assert.equal(result.verdict,verdict);
+ assert.ok(result.reason);
+ assert.ok(result.report.records.every(r=>['OK','FAIL'].includes(r.status)&&(r.status!=='FAIL'||r.reason)));
+}
+test('all unreviewed units become required operations; the final verdict requires execution',async t=>{
  const f=await fixture(t);
  assert.equal(f.index.corpus.counts.documents,2);
  assert.equal(f.index.corpus.counts.mediaUnits,1);
@@ -57,51 +70,67 @@ test('every source unit is included and pending units block a final pass',async 
  const batch=await reviewBatch(f.reviewDir,{topic:'layout',limit:3});
  assert.equal(batch.units.length,3);assert.ok(batch.nextOffset!==null);
  assert.ok(batch.units[0].text);
- const pending=await f.audit();assert.equal(pending.verdict,'FAIL');assert.equal(pending.counts.FAIL,f.index.corpus.units.length);assert.equal(pending.applicability.unreviewedUnits,f.index.corpus.units.length);assert.ok(pending.report.records.every(r=>r.status==='FAIL'&&r.reason));
+ const pending=await f.audit();
+ requireWork(pending,'inspect-source');
+ assert.equal(pending.counts.FAIL,0);
+ assert.equal(pending.coverage.completedUnits,0);
+ assert.equal(pending.applicability.unreviewedUnits,f.index.corpus.units.length);
+ const queue=JSON.parse(await readFile(pending.workPath,'utf8'));
+ assert.equal(queue.work.filter(w=>w.unitId).length,f.index.corpus.units.length);
  await f.write([f.positive()]);const partial=await f.audit();
- assert.equal(partial.verdict,'FAIL');assert.ok(partial.counts.OK===1&&partial.counts.FAIL>0);
+ requireWork(partial,'inspect-source');
+ assert.equal(partial.counts.OK,1);assert.equal(partial.counts.FAIL,0);
  assert.equal((await reviewBatch(f.reviewDir)).submittedUnits,1);
- await f.write(f.all());const complete=await f.audit();assert.equal(complete.verdict,'OK',JSON.stringify(complete.findings));assert.equal(complete.counts.FAIL,0);assert.equal(complete.applicability.unreviewedUnits,0);
+ await f.write(f.all());const complete=await f.audit();
+ assertFinal(complete,'OK');assert.equal(complete.counts.FAIL,0);assert.equal(complete.coverage.completedUnits,f.index.corpus.units.length);
 });
-test('both screenshot observation and exact DOM facts are mandatory; visual/DOM violations cannot be overridden',async t=>{
+test('missing screenshot or incorrect DOM fact produces a mandatory repair, then succeeds after re-observation',async t=>{
  const f=await fixture(t);
  let rows=f.all(),r=rows.find(x=>x.unitId===f.chosen.id);
  delete r.requirements[0].observations[0].visual;
- await f.write(rows);assert.equal((await f.audit()).verdict,'FAIL');
+ await f.write(rows);let report=await f.audit();
+ requireWork(report,'inspect-paired-evidence',/actual screenshot/);assert.equal(report.counts.FAIL,0);
+ let batch=await reviewBatch(f.reviewDir,{topic:'layout',limit:100});
+ assert.ok(batch.units.some(u=>u.id===f.chosen.id&&u.requiredWork),'Rejected submitted source must stay in review queue');
  rows=f.all();r=rows.find(x=>x.unitId===f.chosen.id);
  r.requirements[0].observations[0].dom.facts[0].value='99px';
- await f.write(rows);assert.equal((await f.audit()).verdict,'FAIL');
- rows=f.all();r=rows.find(x=>x.unitId===f.chosen.id);
- r.requirements[0].observations[0].visual.status='FAIL';
- await f.write(rows);assert.equal((await f.audit()).verdict,'FAIL');
- rows=f.all();r=rows.find(x=>x.unitId===f.chosen.id);
- r.requirements[0].observations[0].dom.status='FAIL';
- await f.write(rows);assert.equal((await f.audit()).verdict,'FAIL');
+ await f.write(rows);report=await f.audit();
+ requireWork(report,'inspect-paired-evidence',/Read the actual DOM fact again/);
+ await f.write(f.all());assertFinal(await f.audit(),'OK');
 });
-test('behavior requires complete ordered before/after visual and DOM checkpoints, and all feature views',async t=>{
+test('missing action observation requires replay; observed behavior violation is a completed check',async t=>{
  const f=await fixture(t);
  const {evidence}=await loadVerifiedEvidence(f.plan,f.evidencePath);
  const frames=frameIndex(f.plan,evidence);assert.ok(verifiedTrace(f.plan,evidence,'toggle',frames));
- const rows=f.all(),r=rows.find(x=>x.unitId===f.chosen.id);
+ let rows=f.all(),r=rows.find(x=>x.unitId===f.chosen.id);
  r.requirements[1].observations.pop();
- await f.write(rows);const report=await f.audit();
- assert.equal(report.verdict,'FAIL');
- assert.ok(report.findings.some(x=>x.problems.some(p=>p.includes('interaction checkpoint'))));
+ await f.write(rows);let report=await f.audit();
+ requireWork(report,'replay-scenario',/interaction checkpoint/);
+ rows=f.all();r=rows.find(x=>x.unitId===f.chosen.id);
+ const obs=r.requirements[1].observations[1];
+ obs.dom.facts=[{nodeId:'d1',path:'state.checked',value:true}];
+ obs.dom.status='FAIL';obs.dom.observation='Synthetic fixture violates expected state after actual click';
+ obs.dom.assertions=[{factIndex:0,op:'eq',expected:false,explanation:'Expected switch state after action'}];
+ await f.write(rows);report=await f.audit();
+ assertFinal(report,'FAIL');assert.equal(report.coverage.completedUnits,f.index.corpus.units.length);
+ assert.equal(report.unreviewedScenarios,undefined);
+ assert.match(report.reason,/actual true; expected eq false/);
 });
-test('partial clause coverage, unjustified exclusions, and uninspected source illustrations block pass',async t=>{
+test('partial clauses, unsupported exclusion and uninspected original media require actual source work',async t=>{
  const f=await fixture(t);
  let rows=f.all(),r=rows.find(x=>x.unitId===f.chosen.id);
  r.parts=[{sourceText:'Keep related items aligned.',disposition:'NON_GUIDANCE',basis:{kind:'descriptive'},reason:'Synthetic'}];
- await f.write(rows);assert.equal((await f.audit()).verdict,'FAIL');
+ await f.write(rows);requireWork(await f.audit(),'correct-review',/partition leaves/);
  rows=f.all();r=rows.find(x=>x.unitId===f.chosen.id);
  r.disposition='NOT_APPLICABLE';r.basis={kind:'platform',platforms:['web']};
- await f.write(rows);assert.equal((await f.audit()).verdict,'FAIL');
+ await f.write(rows);requireWork(await f.audit(),'correct-review',/differing platforms/);
  rows=f.all();delete rows.find(x=>x.disposition==='NON_GUIDANCE'&&x.sourceMedia).sourceMedia;
- await f.write(rows);assert.equal((await f.audit()).verdict,'FAIL');
+ await f.write(rows);requireWork(await f.audit(),'correct-review',/Source illustration/);
 });
-test('missing screenshots, changed evidence, duplicate review units and absent feature inventory cannot pass',async t=>{
+test('missing screenshot returns capture work; malformed binding or duplicate review cannot finish',async t=>{
  const f=await fixture(t);await f.write(f.all());
- await rm(join(f.dir,'screen.png'));assert.equal((await f.audit()).verdict,'FAIL');
+ await rm(join(f.dir,'screen.png'));const missing=await f.audit();requireWork(missing,'capture-view');
+ assert.equal(missing.counts.FAIL,0);
  await writeFile(join(f.dir,'screen.png'),png);
  const dup=f.all();dup.push(dup[0]);await f.write(dup);await assert.rejects(f.audit(),/Duplicate disposition/);
  await f.write(f.all());
@@ -114,57 +143,63 @@ test('corpus inventory rejects omitted source pages and missing media indexes',a
  await js(join(f.dir,'media-index.json'),{'':[]});
  await assert.rejects(buildCorpus({client:f.client}),/Missing media index/);
 });
-
-test('binary failure contract: no unreviewed or explicitly failed source can be hidden as a third verdict',async t=>{
+test('reason-only FAIL, abstention, external mode and empty requirements never finish a source unit',async t=>{
  const f=await fixture(t);
- for(const verdict of ['FAIL','INCONCLUSIVE','PENDING','REVIEW']){
+ for(const status of ['FAIL','INCONCLUSIVE','PENDING','REVIEW','OK']){
    const rows=f.all(),at=rows.findIndex(x=>x.unitId===f.chosen.id);
-   rows[at]={unitId:f.chosen.id,status:verdict,reason:'Screenshot was not available'};
+   rows[at]={unitId:f.chosen.id,status,reason:'Screenshot was not available'};
    await f.write(rows);
-   const report=await f.audit(),r=report.report.records.find(x=>x.unitId===f.chosen.id);
-   assert.equal(report.verdict,'FAIL');assert.equal(r.status,'FAIL');assert.ok(r.reason.includes('Screenshot was not available'));assert.ok(report.reason);
+   const report=await f.audit();
+   requireWork(report,'correct-review');assert.equal(report.counts.FAIL,0);
+   assert.ok((await reviewBatch(f.reviewDir,{topic:'layout',limit:100})).units.some(u=>u.id===f.chosen.id&&u.requiredWork));
    assert.deepEqual(Object.keys(report.counts).sort(),['FAIL','OK']);
-   assert.ok(report.report.records.every(x=>['OK','FAIL'].includes(x.status)&&(x.status!=='FAIL'||x.reason)));
  }
+ let rows=f.all(),r=rows.find(x=>x.unitId===f.chosen.id);r.requirements[0].mode='external';
+ await f.write(rows);requireWork(await f.audit(),'measure-rule',/executable/);
+ rows=f.all();r=rows.find(x=>x.unitId===f.chosen.id);r.requirements=[];
+ await f.write(rows);requireWork(await f.audit(),'inspect-source',/independent requirements/);
+ assert.ok((await reviewBatch(f.reviewDir,{topic:'layout',limit:100})).units.some(u=>u.id===f.chosen.id&&u.requiredWork));
+ await f.write(f.all());assertFinal(await f.audit(),'OK');
 });
-test('a fake absent-feature exclusion and an unsupported platform exclusion fail with concrete reasons',async t=>{
+test('unsupported absence or platform claim remains a task, including observed presence',async t=>{
  const f=await fixture(t);
  let rows=f.all(),r=rows.find(x=>x.unitId===f.chosen.id);
  r.disposition='NOT_APPLICABLE';r.basis={kind:'feature-absent',featureIds:['spatial'],sourceText:'Keep related items aligned.'};
  await f.write(rows);let report=await f.audit();
- assert.equal(report.verdict,'FAIL');
- assert.match(report.report.records.find(x=>x.unitId===f.chosen.id).reason,/Missing paired evidence establishing feature absence/);
+ requireWork(report,'correct-review',/Missing paired evidence/);
  r.basis.observations=[f.absence()];r.basis.observations[0].dom.absenceChecks=[{path:'role',value:'switch'}];
  await f.write(rows);report=await f.audit();
- assert.match(report.report.records.find(x=>x.unitId===f.chosen.id).reason,/Claimed absent feature is present/);
+ requireWork(report,'correct-review',/Claimed absent feature is present/);
  r.basis={kind:'platform',platforms:['visionos'],sourceText:'Keep related items aligned.'};
  await f.write(rows);report=await f.audit();
- assert.match(report.report.records.find(x=>x.unitId===f.chosen.id).reason,/exact original platform qualifier/);
+ requireWork(report,'correct-review',/exact original platform qualifier/);
  r.basis={kind:'outside-scope',featureIds:['spatial']};
  await f.write(rows);report=await f.audit();
- assert.match(report.report.records.find(x=>x.unitId===f.chosen.id).reason,/omitted from the verification scope/);
+ requireWork(report,'restore-scope',/omitted from the verification scope/);
 });
-test('relabeling every source as non-guidance cannot return OK',async t=>{
+test('classifying every source as irrelevant cannot produce a verification outcome',async t=>{
  const f=await fixture(t),rows=f.all(),at=rows.findIndex(x=>x.unitId===f.chosen.id);
  rows[at]={unitId:f.chosen.id,disposition:'NON_GUIDANCE',reason:'Synthetic exclusion',basis:{kind:'descriptive',sourceText:'Keep related items aligned.'}};
  await f.write(rows);
  const report=await f.audit();
- assert.equal(report.verdict,'FAIL');
+ requireWork(report,'inspect-source',/classifying all units as irrelevant/);
  assert.equal(report.applicability.verifiedApplicableUnits,0);
- assert.ok(report.gateFailures.some(x=>x.failureKind==='no-applicable-checks'));
- assert.ok(report.gateFailures.some(x=>x.featureId==='settings'));
- assert.ok(report.gateFailures.some(x=>x.scenario==='toggle'));
+ assert.ok(report.nextActions.some(x=>x.featureId==='settings'&&x.action==='complete-feature'));
+ assert.ok(report.nextActions.some(x=>x.scenario==='toggle'&&x.action==='review-scenario'));
 });
-test('actual visual or DOM failure explains why; a missing failure reason never yields OK',async t=>{
- const f=await fixture(t),rows=f.all(),r=rows.find(x=>x.unitId===f.chosen.id);
- r.requirements[0].observations[0].visual.status='FAIL';
- r.requirements[0].observations[0].visual.observation='Button text overlaps neighboring control';
- r.requirements[0].observations[0].dom.status='FAIL';
- r.requirements[0].observations[0].dom.observation='Required separation is zero';
+test('a final FAIL requires a specific visual difference or a measured DOM assertion violation',async t=>{
+ const f=await fixture(t),rows=f.all(),r=rows.find(x=>x.unitId===f.chosen.id),obs=r.requirements[0].observations[0];
+ obs.visual.status='FAIL';obs.visual.observation='Button text overlaps neighboring control';
+ obs.dom.status='FAIL';obs.dom.observation='Observed padding is below the frozen minimum';
+ await f.write(rows);const rejected=await f.audit();
+ requireWork(rejected,'inspect-paired-evidence',/expected appearance/);
+ obs.visual.expected='Controls and their text are visually separated';
+ obs.visual.observed='Button text overlaps neighboring control';
+ obs.dom.assertions=[{factIndex:0,op:'eq',expected:'24px',explanation:'Frozen expected padding'}];
  await f.write(rows);
  const report=await f.audit(),failure=report.report.records.find(x=>x.unitId===f.chosen.id);
- assert.equal(failure.status,'FAIL');
+ assertFinal(report,'FAIL');assert.equal(failure.status,'FAIL');
  assert.match(failure.reason,/Button text overlaps/);
- assert.match(failure.reason,/Required separation is zero/);
- assert.equal(failure.failureKind,'violation');
+ assert.match(failure.reason,/actual "16px"; expected eq "24px"/);
+ assert.equal(report.applicability.verifiedViolationUnits,1);
 });

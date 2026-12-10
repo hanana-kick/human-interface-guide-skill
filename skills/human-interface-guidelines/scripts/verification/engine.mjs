@@ -1,5 +1,6 @@
 import {RULES,ruleMap,platforms} from './rules.mjs';
 import {finite,rectValid,own,stable,hash,validatePlan,validateEvidence} from './contract.mjs';
+import {workItem,orderWork,workSummary} from './work.mjs';
 
 const NATIVE=new Set(['ios','ipados','macos','tvos','watchos','visionos']);
 const TOL=1; // measurement tolerance in observation units, not an Apple spacing rule
@@ -18,7 +19,7 @@ const staticUX=['UX-ALERT-BUTTONS'];
 
 export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits:{}}){
  validatePlan(plan,ruleMap,platforms);validateEvidence(plan,evidence);
- const findings=[],results=[],coverage=[],exceptions=[];
+ const findings=[],results=[],coverage=[],exceptions=[],work=[];
  const extensions=new Map((plan.additionalRules||[]).map(r=>[r.id,r]));
  const sourceFor=id=>sources.bindings?.[id]||sources.extensions?.find(s=>s.id===id)||{state:'unavailable',url:ruleMap.get(id)?.url||('https://developer.apple.com/design/human-interface-guidelines/'+extensions.get(id)?.topic)};
  const ruleFor=id=>ruleMap.get(id)||{id,category:'UX',basis:'project-hig-interpretation',title:extensions.get(id)?.requirement};
@@ -26,6 +27,11 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
    const rule=ruleFor(id);
    const source=sourceFor(id);
    const record={rule:id,category:rule.category,basis:rule.basis,applicability:plan.platform==='web'||!NATIVE.has(plan.platform)?'cross-platform-adaptation':'apple-platform',status,where,message,measured,expected,targets,source,...extra};
+   if(status==='FAIL'&&extra.failureKind&&extra.failureKind!=='violation'){
+     const action=where.scenario?'replay-scenario':'measure-rule';
+     const task=workItem(action,extra.reason||message,{rule:id,where,targets,measured,expected,source});
+     work.push(task);return task;
+   }
    results.push(record);
    if(!['OK','FAIL'].includes(status))throw Error('Non-binary verification status: '+status);
    if(status==='FAIL'){
@@ -41,7 +47,7 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
    // A legitimate exception must be represented by the correct applicability
    // and measurement contract before the test, not a waiver after failure.
    if(ex&&status==='FAIL'){
-     exceptions.push({view:v.id,rule:id,targets,status:'FAIL',reason:'Exception request cannot waive a failed check: '+ex.reason});
+     exceptions.push({view:v.id,rule:id,targets,reason:'Exception note cannot waive a measured violation or incomplete test: '+ex.reason});
      extra={...extra,exceptionRequested:ex.reason};
    }
    return finding(id,status,{view:v.id,screenshot:v.screenshot?.path},message,measured,expected,targets,extra);
@@ -164,7 +170,7 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
    const e=evidence.scenarios.find(x=>x.id===s.id);
    const where={scenario:s.id,view:s.view};
    if(!e||e.error){finding(s.rule,'FAIL',where,e?.error||'Missing runtime scenario',null,'Executed actions and checkpoints',[],{failureKind:'missing-evidence'});continue;}
-   if(!Array.isArray(e.events)||e.events.length!==s.steps.length||e.events.some((event,i)=>event.index!==i||event.ok!==true||event.action!==(s.steps[i].observe?'observe':s.steps[i].action)||(!s.steps[i].observe&&event.selector!==(s.steps[i].selector??null)))){
+   if(!Array.isArray(e.events)||e.events.length!==s.steps.length||e.events.some((event,i)=>event.index!==i||event.ok!==true||event.action!==(s.steps[i].observe?'observe':s.steps[i].action)||(!s.steps[i].observe&&event.selector!==(s.steps[i].selector??null))||(event.action==='clickAt'&&(event.x!==s.steps[i].x||event.y!==s.steps[i].y)))){
      finding(s.rule,'FAIL',where,'Action trace does not match plan or an action failed',e.events,'Successful execution of planned steps',[],{failureKind:'action-failed'});continue;
    }
    const phase=new Map();let traceValid=true;
@@ -176,7 +182,7 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
    }
    if(!traceValid){finding(s.rule,'FAIL',where,'Checkpoint probes or screenshot evidence missing',null,'All planned checkpoints',[],{failureKind:'missing-evidence'});continue;}
    const val=(p,k)=>phase.get(p)?.values?.[k];
-   const phases=(...names)=>names.every((x,i)=>phase.has(x)&&(!i||phase.get(x).index>phase.get(names[i-1]).index&&e.events.slice(phase.get(names[i-1]).index+1,phase.get(x).index).some(ev=>['click','fill','press','down','up','scroll',...(['UX-PROGRESS','UX-PROGRESS-VALUE'].includes(s.rule)?['waitVisible','waitHidden']:[])].includes(ev.action))));
+   const phases=(...names)=>names.every((x,i)=>phase.has(x)&&(!i||phase.get(x).index>phase.get(names[i-1]).index&&e.events.slice(phase.get(names[i-1]).index+1,phase.get(x).index).some(ev=>['click','clickAt','fill','press','down','up','scroll',...(['UX-PROGRESS','UX-PROGRESS-VALUE'].includes(s.rule)?['waitVisible','waitHidden']:[])].includes(ev.action))));
    let pass=null,message=ruleFor(s.rule).title;
    const all=(...values)=>values.every(actual);
    const b=(p,k)=>bool(val(p,k));
@@ -242,27 +248,27 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
  }
  // Sources are independently bound to the synchronized snapshot. A measured
  // defect is still a defect if a source cannot be checked; never certify HIG.
- const used=new Set(results.map(r=>r.rule));
+ const used=new Set([...results.map(r=>r.rule),...work.map(r=>r.rule).filter(Boolean)]);
  for(const id of used){
    const src=sourceFor(id);
-   if(!['matched','reviewed-by-plan'].includes(src.state))coverage.push({scope:'source',id,status:'FAIL',reason:'Current local HIG section not matched: '+src.state,url:src.url});
+   if(!['matched','reviewed-by-plan'].includes(src.state))work.push(workItem('restore-source','Current local HIG section not matched: '+src.state,{rule:id,source:src}));
  }
- if(plan.higSnapshotId&&plan.higSnapshotId!==sources.snapshotId)coverage.push({scope:'source',id:'snapshot',status:'FAIL',reason:'HIG snapshot changed since the plan was pinned; review changed guidance before judging'});
- const required=new Set(plan.requiredRules||[]);
- for(const id of required)if(!results.some(r=>r.rule===id))coverage.push({scope:'rule',id,status:'FAIL',reason:'Required automatic rule has no executed check'});
- if(!(plan.scenarios||[]).length)coverage.push({scope:'UX',id:'behavior',status:'FAIL',reason:'No interaction scenarios planned/executed'});
+ if(plan.higSnapshotId&&plan.higSnapshotId!==sources.snapshotId)work.push(workItem('restore-source','Pinned HIG snapshot changed; review the changed source and rebuild the binding'));
+ for(const id of plan.requiredRules||[])if(!results.some(r=>r.rule===id)&&!work.some(w=>w.rule===id))work.push(workItem('measure-rule','Required automatic rule has no executed measurement',{rule:id,source:sourceFor(id)}));
+ if(!(plan.scenarios||[]).length&&evidence.views.some(v=>v.nodes?.some(n=>n.kind==='control'&&n.visible!==false)))work.push(workItem('complete-feature','Interactive controls are present; plan and execute their actual user actions'));
+ const coverageGaps=coverage.filter(c=>c.status==='FAIL');
+ for(const c of coverageGaps)work.push(workItem(c.scope==='source'?'restore-source':c.scope==='view'||c.scope==='surface'||c.scope==='geometry'||c.scope==='units'?'capture-view':'measure-rule',c.reason,{scope:c.scope,targetId:c.id,url:c.url}));
  const counts={OK:0,FAIL:0};
  for(const r of results)counts[r.status]++;
- const coverageFailures=coverage.filter(c=>c.status==='FAIL');
- if(!counts.OK&&!counts.FAIL){const empty={scope:'automatic',id:'checks',status:'FAIL',reason:'No automatic verification checks were executed'};coverage.push(empty);coverageFailures.push(empty);}
- const verdict=counts.FAIL||coverageFailures.length?'FAIL':'OK';
+ if(!results.length&&!work.length)work.push(workItem('measure-rule','No actual automatic observation was evaluated'));
+ const ordered=orderWork(work),progress=workSummary(ordered);
  const ruleCoverage=Object.fromEntries([...RULES.map(r=>r.id),...extensions.keys()].map(id=>{
-   const measured=results.filter(r=>r.rule===id);
-   const missing=coverageFailures.find(c=>c.scope==='rule'&&c.id===id);
-   if(!measured.length&&!missing)return [id,{checks:0,scheduled:false,reason:'No automatic check executed for this rule; the complete source review must establish applicability and evidence'}];
+   const measured=results.filter(r=>r.rule===id),tasks=ordered.filter(w=>w.rule===id);
+   if(tasks.length)return [id,{checks:measured.length,scheduled:true,remainingWork:tasks.length,nextActions:tasks}];
+   if(!measured.length)return [id,{checks:0,scheduled:false,reason:'Automatic catalog entry; applicability is established in the complete source review'}];
    const failures=measured.filter(r=>r.status==='FAIL');
-   return [id,{checks:measured.length,scheduled:true,status:missing||failures.length?'FAIL':'OK',...(missing||failures.length?{reason:missing?.reason||failures.map(r=>r.reason).join('; ')}:{})}];
+   return [id,{checks:measured.length,scheduled:true,status:failures.length?'FAIL':'OK',...(failures.length?{reason:failures.map(r=>r.reason).join('; ')}:{})}];
  }));
- const reasons=[...findings.map(r=>({rule:r.rule,where:r.where,reason:r.reason,failureKind:r.failureKind})),...coverageFailures.map(c=>({scope:c.scope,id:c.id,reason:c.reason,failureKind:'coverage'}))];
- return {version:2,verdict,reason:verdict==='FAIL'?reasons.length+' automatic check or coverage failure(s): '+reasons[0].reason:'All executed and required automatic checks succeeded; complete HIG review is still required',reasons,scope:plan.scope,scopeLimit:'Automatic checks only, not a final HIG verdict.',platform:plan.platform,planHash:hash(plan),higSnapshot:{id:sources.snapshotId??null,syncedAt:sources.syncedAt??null},counts,coverage,coverageFailureCount:coverageFailures.length,ruleCoverage,findings,exceptions,results};
+ const reasons=findings.map(r=>({rule:r.rule,where:r.where,reason:r.reason,failureKind:r.failureKind}));
+ return {version:3,...progress,...(progress.ready?{verdict:counts.FAIL?'FAIL':'OK',reason:counts.FAIL?counts.FAIL+' observed automatic violation(s): '+reasons[0].reason:'All scheduled automatic measurements were evaluated'}:{}),reasons,work:ordered,scope:plan.scope,scopeLimit:'Automatic measurements only; never final HIG completion.',platform:plan.platform,planHash:hash(plan),higSnapshot:{id:sources.snapshotId??null,syncedAt:sources.syncedAt??null},counts,coverage:coverage.filter(c=>c.status==='OK'),coverageGapCount:coverageGaps.length,ruleCoverage,findings,exceptions,results};
 }

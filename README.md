@@ -65,19 +65,22 @@ From the installed skill directory:
 node scripts/verify.mjs corpus --out /path/to/hig-corpus.json
 node scripts/verify.mjs run /path/to/plan.json /path/to/evidence
 node scripts/verify.mjs review-batch /path/to/evidence/full-review --limit 30
-# Submit bound review batches to full-review/reviews/ after actual inspection.
+# Execute nextActions and submit bound review batches after actual inspection.
+node scripts/verify.mjs next /path/to/plan.json /path/to/evidence/evidence.json /path/to/evidence/full-review
+# Only after all required operations are executed:
 node scripts/verify.mjs full-audit /path/to/plan.json /path/to/evidence/evidence.json /path/to/evidence/full-review
 ```
 
 - `corpus` indexes every authored Markdown block, table row, list item and all media metadata, plus unresolved source links. It checks source-line accounting; it does not semantically translate every recommendation into a deterministic rule.
-- `run` captures actual screenshots and DOM trees at each view/checkpoint, runs the automatic checks, and initializes the review. It never reports final OK by itself.
-- `review-batch` returns pending source units and paths to the matching evidence. The agent must actually inspect both the screenshot and the structural tree, interpret the original guideline, and submit review decisions. Media bytes remain on-demand.
-- `full-audit` checks the exact snapshot, plan, evidence digest, source coverage, actual screenshot hashes, source partitions, DOM fact values, feature-state coverage and ordered interaction traces. Every unreviewed or unverified unit, missing evidence, unsupported exclusion, omitted feature, and detected defect is FAIL with an explicit reason. Only OK and FAIL are verification verdicts. No exemption or automatic-only result can produce final OK.
+- `run` captures actual screenshot/DOM pairs, automatically retries unstable observations, executes the automatic measurements, and initializes mandatory review work. It does not issue a product verdict.
+- `review-batch` returns unreviewed and rejected source units with actual evidence paths. The agent must inspect both modalities, interpret the original guideline, and submit evidence-backed decisions. Media bytes remain on-demand.
+- `next` recomputes the work queue. Execute every returned operation: repair capture, replay actions, restore sources, obtain real measurements, and correct rejected reviews. Missing evidence is never a product failure or a permitted skip.
+- `full-audit` validates all source coverage and real evidence. It cannot issue a verdict while required work remains. A completed product verdict is exactly OK or FAIL. FAIL identifies a real observed violation and the conflicting criterion. No reason-only failure or unsupported exclusion completes a requirement.
 - For a native or external inspector, capture actual runtime evidence with the same contract and use `review-init`. The web adapter uses the target project's Playwright installation; core verification and review commands are dependency-free.
 
 See [complete verification workflow](skills/human-interface-guidelines/references/full-review.md), [runtime adapter reference](skills/human-interface-guidelines/references/verification.md), and [example plan](skills/human-interface-guidelines/examples/verification-plan.json).
 
-This is complete **source coverage with agent-assisted review**, not a claim that arbitrary HIG guidance is fully decidable by DOM mathematics. The code checks the binding and completeness of evidence; a vision-capable reviewer must make the actual visual judgment. Native/system-only behavior and unavailable surfaces require real additional observations or remain unresolved.
+This is complete **source coverage with agent-assisted review**, not a claim that arbitrary HIG guidance is fully decidable by DOM mathematics. The code checks the binding and completeness of evidence; a vision-capable reviewer must make the actual visual judgment. For native/system-only behavior or a surface the default collector cannot see, the agent must use an appropriate runtime inspector or implement a read-only observation adapter. External permission/capability restrictions cannot be bypassed by the skill; no product verdict is fabricated.
 
 ## Storage
 

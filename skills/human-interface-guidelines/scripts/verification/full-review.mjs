@@ -4,13 +4,17 @@ import { hash,rectValid,own,stable,validatePlan } from './contract.mjs';
 import { platforms,ruleMap } from './rules.mjs';
 import { buildCorpus,materializeUnits } from './corpus.mjs';
 import { loadVerifiedEvidence,frameIndex,verifiedTrace } from './evidence.mjs';
+import { workItem,orderWork,workSummary } from './work.mjs';
 
 const json=async p=>JSON.parse(await readFile(p,'utf8'));
 const same=(a,b)=>stable(a)===stable(b);
 const words=v=>typeof v==='string'&&v.trim().length>0;
 const verdicts=new Set(['OK','FAIL']);
 const dispositions=new Set(['APPLICABLE','NOT_APPLICABLE','NON_GUIDANCE']);
-const failed=(problems,failureKind='missing-evidence',extra={})=>{const list=problems.filter(words);if(!list.length)list.push('Required verification was not established');return {...extra,status:'FAIL',failureKind,reason:list.join('; '),problems:list};};
+// A rejected submission is work to execute, never a product test result.
+const needs=(problems,action='correct-review',extra={})=>{const list=problems.filter(words);if(!list.length)list.push('Execute the required observation');return {...extra,ready:false,action,reason:list.join('; '),problems:list};};
+const violation=(problems,extra={})=>{const list=problems.filter(words);if(!list.length)throw Error('Observed violation requires a reason');return {...extra,ready:true,status:'FAIL',reason:list.join('; '),problems:list};};
+const completed=extra=>({...extra,ready:true,status:'OK',problems:[]});
 const idOk=s=>typeof s==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(s);
 const safePart=s=>hash(s).slice(0,32);
 const writeJSON=async(p,v)=>writeFile(p,JSON.stringify(v,null,2)+'\n',{mode:0o600});
@@ -88,9 +92,16 @@ export async function reviewBatch(dir,{topic,limit=30,offset=0,includeReviewed=f
  if(!Number.isInteger(limit)||limit<1||limit>200||!Number.isInteger(offset)||offset<0)throw Error('Review batch limit must be 1..200, offset nonnegative');
  const index=await json(join(dir,'index.json')),corpus=index.corpus;
  const {decisions}=await readDecisions(dir,index.binding,corpus.units);
- const selected=corpus.units.filter(u=>(topic===undefined||u.topic===topic)&&(includeReviewed||!decisions.has(u.id)));
- const units=await materializeUnits(corpus,selected.slice(offset,offset+limit));
- return {binding:index.binding,totalUnits:corpus.units.length,submittedUnits:decisions.size,pendingUnits:corpus.units.length-decisions.size,topic:topic??null,total:selected.length,offset,limit,nextOffset:offset+units.length<selected.length?offset+units.length:null,units,captures:index.captures.map(({id,complete,reason,domPath,screenshot,treeSha256})=>({id,complete,reason,domPath,screenshot,treeSha256}))};
+ // A submitted but rejected entry stays in the same review queue. Do not
+ // let writing a reason-only decision hide the source from subsequent batches.
+ let rejected=new Map();
+ try{
+   const queue=await json(join(dir,'work.json'));
+   if(same(queue.binding,index.binding))rejected=new Map(queue.work.filter(w=>w.unitId&&w.submitted).map(w=>[w.unitId,w]));
+ }catch(e){if(e.code!=='ENOENT')throw e;}
+ const selected=corpus.units.filter(u=>(topic===undefined||u.topic===topic)&&(includeReviewed||!decisions.has(u.id)||rejected.has(u.id)));
+ const units=(await materializeUnits(corpus,selected.slice(offset,offset+limit))).map(u=>rejected.has(u.id)?{...u,requiredWork:rejected.get(u.id)}:u);
+ return {binding:index.binding,totalUnits:corpus.units.length,submittedUnits:decisions.size,remainingSourceWork:corpus.units.filter(u=>!decisions.has(u.id)||rejected.has(u.id)).length,topic:topic??null,total:selected.length,offset,limit,nextOffset:offset+units.length<selected.length?offset+units.length:null,units,captures:index.captures.map(({id,complete,reason,domPath,screenshot,treeSha256})=>({id,complete,reason,domPath,screenshot,treeSha256}))};
 }
 function readFact(node,path){
  if(!words(path))return {found:false};
@@ -104,33 +115,62 @@ function readFact(node,path){
 function validRegion(r,size){
  return r==='full'||(rectValid(r)&&r.width>0&&r.height>0&&r.x>=0&&r.y>=0&&r.x+r.width<=size.width&&r.y+r.height<=size.height);
 }
+function compareValue(left,op,right){
+ if(op==='eq')return same(left,right);
+ if(op==='neq')return !same(left,right);
+ if(['lt','lte','gt','gte'].includes(op)){
+   if(typeof left!=='number'||typeof right!=='number'||!Number.isFinite(left)||!Number.isFinite(right))return null;
+   return op==='lt'?left<right:op==='lte'?left<=right:op==='gt'?left>right:left>=right;
+ }
+ if(op==='contains')return typeof left==='string'&&typeof right==='string'?left.includes(right):null;
+ return null;
+}
 function checkObservation(obs,i,{proveAbsence=false}={}){
- const f=i.frames.get(obs?.captureId),v=obs?.visual,d=obs?.dom,problems=[];
- if(!f)return failed(['Unknown runtime capture']);
+ const f=i.frames.get(obs?.captureId),v=obs?.visual,d=obs?.dom,problems=[],defects=[];
+ if(!f)return needs(['Unknown runtime capture'],'capture-view');
  const visualValid=f.visualValid&&v&&v.screenshotSha256===f.screenshot.sha256&&v.inspected===true&&words(v.observation)&&verdicts.has(v.status)&&validRegion(v.region,f.screenshot.pixelSize);
- if(!visualValid)problems.push('Missing screenshot inspection, valid region, binary verdict, or matching screenshot hash');
+ if(!visualValid)problems.push('Inspect the actual screenshot and bind the observation to its exact digest and region');
  const domValid=f.treeValid&&d&&d.treeSha256===f.treeSha256&&d.inspected===true&&words(d.observation)&&verdicts.has(d.status)&&Array.isArray(d.facts)&&d.facts.length;
- if(!domValid)problems.push('Missing DOM inspection, factual node references, binary verdict, or matching tree hash');
+ if(!domValid)problems.push('Inspect the actual DOM/view tree and record exact node facts with its digest');
  else for(const fact of d.facts){
    const node=f.treeMap.get(fact.nodeId),observed=node&&readFact(node,fact.path);
-   if(!observed?.found||!own(fact,'value')||!same(observed.value,fact.value))problems.push('DOM fact does not match actual capture: '+fact.nodeId+' / '+fact.path);
+   if(!observed?.found||!own(fact,'value')||!same(observed.value,fact.value))problems.push('Read the actual DOM fact again: '+fact.nodeId+' / '+fact.path);
  }
  if(proveAbsence){
-   if(!domValid||!Array.isArray(d.absenceChecks)||!d.absenceChecks.length)problems.push('An absent feature needs at least one checked DOM absence predicate in this capture');
+   if(!domValid||!Array.isArray(d.absenceChecks)||!d.absenceChecks.length)problems.push('Verify the absent feature using concrete semantic DOM absence predicates');
    else for(const check of d.absenceChecks){
      if(!check||!words(check.path)||!(/^(tag|role|selector|text|attributes\.(id|role|aria-[\w-]+))$/.test(check.path))||!words(check.value)){
-       problems.push('Invalid DOM absence predicate; use a concrete semantic node attribute and nonempty value');continue;
+       problems.push('Replace invalid absence predicate with a concrete semantic node attribute and nonempty value');continue;
      }
-     if([...f.treeMap.values()].some(node=>{const value=readFact(node,check.path);return value.found&&same(value.value,check.value);}))problems.push('Claimed absent feature is present in DOM: '+check.path+' = '+check.value);
+     if([...f.treeMap.values()].some(node=>{const value=readFact(node,check.path);return value.found&&same(value.value,check.value);}))problems.push('Claimed absent feature is present in DOM: '+check.path+' = '+check.value+'; review the applicable requirements instead');
    }
  }
- if(!f.complete)problems.push(f.reason||'Runtime capture is incomplete');
- // Preserve the separate visual/DOM findings even if another piece of evidence
- // is missing. An observation marked FAIL must always carry its actual reason.
- if(visualValid&&v.status==='FAIL')problems.push('Visual check failed: '+v.observation);
- if(domValid&&d.status==='FAIL')problems.push('DOM check failed: '+d.observation);
- if(problems.length)return failed(problems,(visualValid&&v.status==='FAIL'||domValid&&d.status==='FAIL')?'violation':'missing-evidence',{frame:f});
- return {status:'OK',problems:[],frame:f};
+ if(!f.complete)problems.push(f.reason||'Recapture the incomplete runtime state');
+ if(visualValid&&v.status==='FAIL'){
+   if(!words(v.expected)||!words(v.observed)||v.expected.trim()===v.observed.trim())problems.push('A visual violation needs the expected appearance and the actual conflicting appearance in the inspected region');
+   else defects.push('Visual: expected '+v.expected+'; observed '+v.observed+'; '+v.observation);
+ }
+ if(domValid){
+   const assertions=Array.isArray(d.assertions)?d.assertions:[];
+   const compared=assertions.map(a=>{
+     const fact=d.facts[a?.factIndex];
+     if(!fact||!own(a,'expected')||!words(a.explanation))return {valid:false};
+     const passes=compareValue(fact.value,a.op,a.expected);
+     return {valid:passes!==null,passes,description:a.explanation+'; actual '+JSON.stringify(fact.value)+'; expected '+a.op+' '+JSON.stringify(a.expected)};
+   });
+   if(compared.some(x=>!x.valid))problems.push('DOM assertions must reference actual fact indexes, valid operators, and concrete expectations');
+   const violations=compared.filter(x=>x.valid&&!x.passes);
+   if(d.status==='FAIL'){
+     if(!violations.length)problems.push('A DOM violation must be demonstrated by at least one actual fact contradicting its expected condition');
+     else defects.push('DOM: '+d.observation+'; '+violations.map(x=>x.description).join('; '));
+   }else if(violations.length)problems.push('DOM verdict contradicts its own measured assertions; correct the observation verdict');
+ }
+ if(proveAbsence&&defects.length)problems.push(...defects.map(s=>'Absence claim contradicts observed evidence: '+s));
+ // Even an observed defect is not a completed review if required evidence
+ // for that same requirement is missing. Preserve it as a lead, not a verdict.
+ if(problems.length)return needs(problems,f.complete?'inspect-paired-evidence':'capture-view',{frame:f,observedDefectLeads:defects});
+ if(defects.length)return violation(defects,{frame:f});
+ return completed({frame:f});
 }
 function sourceQuote(part,unit){
  const q=part.basis?.sourceTextByUnit?.[unit.id]??part.basis?.sourceText;
@@ -174,7 +214,7 @@ function checkExclusion(part,unit,i){
      if(!expected.has(o?.captureId)||seen.has(o.captureId)){problems.push('Invalid or duplicate feature-absence capture: '+o?.captureId);continue;}
      seen.add(o.captureId);
      const result=checkObservation(o,i,{proveAbsence:true});
-     if(result.status==='FAIL')problems.push(...result.problems.map(p=>o.captureId+': '+p));
+     if(!result.ready||result.status==='FAIL')problems.push(...result.problems.map(p=>o.captureId+': '+p));
    }
    for(const id of expected)if(!seen.has(id))problems.push('Missing paired evidence establishing feature absence in '+id);
    return problems;
@@ -187,62 +227,68 @@ function sourceVisual(part,unit){
  return !!(item&&item.inspected===true&&words(item.observation)&&words(item.url)&&unit.asset.variants?.some(v=>v.url===item.url));
 }
 function judgePart(part,unit,i){
- if(!part||typeof part!=='object')return failed(['Missing review decision'],'invalid-review');
- if(part.status==='FAIL')return failed([words(part.reason)?part.reason:'Reviewer reported FAIL without a reason'],'reviewer-failure');
- if(own(part,'status')&&part.status!=='OK')return failed(['Invalid review verdict; only OK or FAIL are permitted',part.reason],'invalid-review');
- if(!dispositions.has(part.disposition))return failed(['No valid applicability decision and verified requirements',part.reason],'invalid-review');
- if(unit.kind==='unavailable-source')return failed(['Official source is unavailable; verification cannot succeed'],'source-unavailable');
+ if(!part||typeof part!=='object')return needs(['Read the source and submit a real review decision']);
+ if(unit.kind==='unavailable-source')return needs(['Resolve the referenced official source before interpreting its guidance'],'resolve-source-link');
+ // No reason-only FAIL, external/unverifiable mode, or third verdict can
+ // complete a source unit. Outcomes are derived from the inspected evidence.
+ if(own(part,'status')&&!verdicts.has(part.status))return needs(['Only evidence-backed OK or FAIL may be asserted; execute the requirement']);
+ if(!dispositions.has(part.disposition))return needs(['Read the source and provide a supported applicability assessment and verified requirements']);
  if(['NOT_APPLICABLE','NON_GUIDANCE'].includes(part.disposition)){
+   if(part.status==='FAIL')return needs(['A reason-only failed applicability claim cannot finish review; establish actual applicability']);
    const invalid=checkExclusion(part,unit,i);
-   if(invalid.length)return failed(invalid,'unproven-applicability');
-   return {status:'OK',applicability:part.disposition==='NON_GUIDANCE'?'non-guidance':'not-applicable',reason:part.reason,problems:[]};
+   if(invalid.length)return needs(invalid,part.basis?.kind==='outside-scope'?'restore-scope':'correct-review');
+   return completed({applicability:part.disposition==='NON_GUIDANCE'?'non-guidance':'not-applicable',reason:part.reason});
  }
- if(!words(part.reason)||!Array.isArray(part.requirements)||!part.requirements.length)return failed(['Applicable source requires interpretation and independent requirements'],'incomplete-review',{applicability:'applicable'});
- if(!sourceVisual(part,unit))return failed(['Applicable source illustration/video has not been inspected using an original indexed URL'],'missing-evidence',{applicability:'applicable'});
+ if(!words(part.reason)||!Array.isArray(part.requirements)||!part.requirements.length)return needs(['Interpret all applicable instructions as independent requirements and execute them'],'inspect-source',{applicability:'applicable'});
+ if(!sourceVisual(part,unit))return needs(['Fetch and inspect the actual indexed source illustration/video on demand'],'inspect-source',{applicability:'applicable'});
  const requirements=[];
  for(const r of part.requirements){
+   const info={requirement:r?.requirement,mode:r?.mode,featureIds:r?.featureIds,scenarioIds:r?.scenarioIds||[]};
    const problems=[];
-   if(!r||!words(r.requirement)||!['structure','behavior','external'].includes(r.mode)||!Array.isArray(r.featureIds)||!r.featureIds.length||r.featureIds.some(id=>i.features.get(id)?.state!=='present')){
-     requirements.push(failed(['Requirement needs concrete interpretation, mode, and present feature IDs'],'invalid-review',{requirement:r?.requirement}));continue;
-   }
-   if(r.mode==='external'){
-     requirements.push(failed(['Required runtime/system verification was not established by the supplied evidence: '+(r.reason||'additional observations are required')],'missing-evidence',{requirement:r.requirement,mode:r.mode,featureIds:r.featureIds}));continue;
+   if(!r||!words(r.requirement)||!['structure','behavior'].includes(r.mode)||!Array.isArray(r.featureIds)||!r.featureIds.length||r.featureIds.some(id=>i.features.get(id)?.state!=='present')){
+     requirements.push(needs(['Define a concrete, executable structure or behavior check for the present feature. If existing tools cannot measure it, build or use a suitable runtime adapter.'],'measure-rule',info));continue;
    }
    const obs=Array.isArray(r.observations)?r.observations:[];
    const ids=new Set();
    if(!obs.length||obs.some(o=>!words(o?.captureId)||ids.has(o.captureId)||(ids.add(o.captureId),false))){
-     requirements.push(failed(['Missing or duplicate observation captures'],'missing-evidence',{requirement:r.requirement,mode:r.mode,featureIds:r.featureIds}));continue;
+     requirements.push(needs(['Collect distinct actual screenshot/DOM observation pairs for this requirement'],'inspect-paired-evidence',info));continue;
    }
    const evaluations=obs.map(o=>checkObservation(o,i));
    const allowedViews=new Set(r.featureIds.flatMap(id=>i.features.get(id).views));
-   for(const a of evaluations){problems.push(...a.problems);if(a.frame&&!allowedViews.has(a.frame.viewId))problems.push('Evidence is outside declared feature views: '+a.frame.id);}
-   for(const view of allowedViews)if(!evaluations.some(a=>a.frame?.viewId===view))problems.push('Missing visual + DOM observation for required feature view '+view);
+   for(const a of evaluations){if(!a.ready)problems.push(...a.problems);if(a.frame&&!allowedViews.has(a.frame.viewId))problems.push('Capture is outside declared feature views: '+a.frame.id);}
+   for(const view of allowedViews)if(!evaluations.some(a=>a.frame?.viewId===view))problems.push('Capture and review required feature view '+view);
    if(r.mode==='behavior'){
      const traceIds=Array.isArray(r.scenarioIds)?r.scenarioIds:[];
-     if(!traceIds.length||new Set(traceIds).size!==traceIds.length)problems.push('Behavior requires planned interaction scenario IDs');
+     if(!traceIds.length||new Set(traceIds).size!==traceIds.length)problems.push('Execute the planned interaction scenarios and identify their traces');
      const allowed=new Set(r.featureIds.flatMap(id=>i.features.get(id).scenarios));
      for(const featureId of r.featureIds){
        const f=i.features.get(featureId);
-       if(!traceIds.some(id=>f.scenarios.includes(id)))problems.push('No behavior trace for feature '+featureId);
+       if(!traceIds.some(id=>f.scenarios.includes(id)))problems.push('Execute a behavior trace for feature '+featureId);
      }
      for(const scenarioId of traceIds){
        const t=allowed.has(scenarioId)?verifiedTrace(i.plan,i.prepared.evidence,scenarioId,i.frames):null;
-       if(!t){problems.push('Missing or failed real action trace: '+scenarioId);continue;}
-       for(const checkpoint of t.points)if(!ids.has(checkpoint.frame))problems.push('Missing visual/DOM review of interaction checkpoint '+checkpoint.frame);
+       if(!t){problems.push('Replay and verify actual action trace: '+scenarioId);continue;}
+       for(const checkpoint of t.points)if(!ids.has(checkpoint.frame))problems.push('Inspect both observations for interaction checkpoint '+checkpoint.frame);
      }
    }
-   const info={requirement:r.requirement,mode:r.mode,featureIds:r.featureIds,observations:obs.map((o,j)=>({
-     captureId:o.captureId,status:evaluations[j].status,
-     ...(evaluations[j].status==='FAIL'?{reason:evaluations[j].reason,failureKind:evaluations[j].failureKind}:{}),
-     visual:o.visual?{...o.visual,status:verdicts.has(o.visual.status)?o.visual.status:'FAIL',...(o.visual.status==='OK'?{}:{reason:o.visual.status==='FAIL'?(words(o.visual.observation)?o.visual.observation:'Visual failure has no supporting observation'):'Missing or invalid visual verdict'})}:null,
-     dom:o.dom?{...o.dom,status:verdicts.has(o.dom.status)?o.dom.status:'FAIL',...(o.dom.status==='OK'?{}:{reason:o.dom.status==='FAIL'?(words(o.dom.observation)?o.dom.observation:'DOM failure has no supporting observation'):'Missing or invalid DOM verdict'})}:null
-   })),scenarioIds:r.scenarioIds||[]};
-   if(problems.length||evaluations.some(a=>a.status==='FAIL'))requirements.push(failed(problems,evaluations.some(a=>a.failureKind==='violation')?'violation':'missing-evidence',info));
-   else requirements.push({...info,status:'OK',problems:[]});
+   const observations=obs.map((o,n)=>{
+     const ev=evaluations[n];
+     return {captureId:o.captureId,visual:o.visual,dom:o.dom,...(ev.ready?{status:ev.status,...(ev.status==='FAIL'?{reason:ev.reason}:{})}:{requiredWork:{action:ev.action,reason:ev.reason}})};
+   });
+   if(problems.length||evaluations.some(a=>!a.ready)){
+     // Do not copy rejected user-supplied verdicts into completed results.
+     requirements.push(needs(problems,r.mode==='behavior'?'replay-scenario':'inspect-paired-evidence',info));continue;
+   }
+   const defects=evaluations.filter(a=>a.status==='FAIL').flatMap(a=>a.problems);
+   requirements.push(defects.length?violation(defects,{...info,observations}):completed({...info,observations}));
  }
- const problems=requirements.flatMap(r=>r.problems);
  const info={applicability:'applicable',requirements};
- return requirements.some(r=>r.status==='FAIL')?failed(problems,requirements.some(r=>r.failureKind==='violation')?'violation':'incomplete-review',info):{...info,status:'OK',problems:[]};
+ const unfinished=requirements.filter(r=>!r.ready);
+ if(unfinished.length)return needs(unfinished.flatMap(r=>r.problems),unfinished[0].action,info);
+ const defects=requirements.filter(r=>r.status==='FAIL').flatMap(r=>r.problems);
+ const result=defects.length?violation(defects,info):completed(info);
+ if(part.status&&part.status!==result.status)return needs(['Asserted source verdict contradicts its actual observations; correct the review'],'correct-review',info);
+ return result;
 }
 // A part may cover a whole source block, or partition it into exact literal
 // spans. Non-whitespace source characters cannot disappear between parts.
@@ -263,31 +309,34 @@ export async function fullAudit(plan,evidencePath,dir,{workspace,client,baseRepo
  dir=resolve(dir);
  const i=await inputs(plan,evidencePath,{workspace,client});
  const index=await json(join(dir,'index.json'));
- if(!same(index.binding,i.binding))throw Error('Review index no longer matches plan, evidence, or HIG corpus; start a new review directory');
+ if(!same(index.binding,i.binding))throw Error('Review index no longer matches plan, evidence, or HIG corpus; capture and bind the correct inputs');
  const {decisions,files}=await readDecisions(dir,i.binding,i.corpus.units);
  const submitted=await materializeUnits(i.corpus,i.corpus.units.filter(u=>decisions.has(u.id)),{context:12});
  const byId=new Map(submitted.map(u=>[u.id,u]));
- const records=[],counts={OK:0,FAIL:0},issues=[],coveredFeatures=new Set(),coveredScenarios=new Set();
- const applicability={verifiedApplicableUnits:0,notApplicableUnits:0,nonGuidanceUnits:0,unreviewedUnits:0,failedUnits:0};
+ const records=[],counts={OK:0,FAIL:0},issues=[],work=[],coveredFeatures=new Set(),coveredScenarios=new Set();
+ const applicability={verifiedApplicableUnits:0,notApplicableUnits:0,nonGuidanceUnits:0,unreviewedUnits:0,verifiedViolationUnits:0};
  for(const unit of i.corpus.units){
    const d=decisions.get(unit.id);
+   const identity={unitId:unit.id,topic:unit.topic,kind:unit.kind,url:unit.url,heading:unit.heading,lineStart:unit.lineStart??null,lineEnd:unit.lineEnd??null,sourceSha256:unit.sourceSha256};
    let result;
-   if(!d){applicability.unreviewedUnits++;result=failed(['HIG source unit was not reviewed; no verification decision submitted'],'source-unreviewed');}
+   if(!d){applicability.unreviewedUnits++;result=needs(['Read and verify this source unit'],unit.kind==='unavailable-source'?'resolve-source-link':'inspect-source');}
    else{
      const material=byId.get(unit.id),{parts,error}=partsFor(d,material);
-     if(error)result=failed([error],'incomplete-review');
+     if(error)result=needs([error]);
      else{
        const judged=parts.map(p=>({...judgePart(p,material,i),disposition:p.disposition,justification:p.reason,sourceText:p.sourceText}));
-       const errors=judged.filter(p=>p.status==='FAIL');
-       const applicable=judged.some(p=>p.applicability==='applicable');
-       if(errors.length)result=failed(errors.flatMap(p=>p.problems),errors.some(p=>p.failureKind==='violation')?'violation':'incomplete-review',{parts:judged,applicability:applicable?'applicable':undefined});
+       const unfinished=judged.filter(p=>!p.ready),applicable=judged.some(p=>p.applicability==='applicable');
+       if(unfinished.length)result=needs(unfinished.flatMap(p=>p.problems),unfinished[0].action);
        else{
          const kind=applicable?'applicable':judged.every(p=>p.applicability==='non-guidance')?'non-guidance':'not-applicable';
-         result={status:'OK',applicability:kind,parts:judged,problems:[]};
+         const defects=judged.filter(p=>p.status==='FAIL').flatMap(p=>p.problems);
+         result=defects.length?violation(defects,{applicability:kind,parts:judged}):completed({applicability:kind,parts:judged});
          if(kind==='applicable'){
            applicability.verifiedApplicableUnits++;
+           // A measured violation still counts as executed verification.
+           // Coverage must not require successful product behavior.
            for(const part of judged)if(part.applicability==='applicable')for(const r of part.requirements||[]){
-             if(r.status!=='OK')continue;
+             if(!r.ready)continue;
              for(const id of r.featureIds)coveredFeatures.add(id);
              if(r.mode==='behavior')for(const id of r.scenarioIds)coveredScenarios.add(id);
            }
@@ -296,34 +345,40 @@ export async function fullAudit(plan,evidencePath,dir,{workspace,client,baseRepo
        }
      }
    }
+   if(!result.ready){
+     work.push(workItem(result.action,result.reason,{...identity,submitted:!!d}));
+     continue;
+   }
    counts[result.status]++;
-   if(result.status==='FAIL')applicability.failedUnits++;
-   const record={unitId:unit.id,topic:unit.topic,kind:unit.kind,url:unit.url,heading:unit.heading,lineStart:unit.lineStart??null,lineEnd:unit.lineEnd??null,sourceSha256:unit.sourceSha256,reviewer:d?.reviewer??null,...result};
+   const record={...identity,reviewer:d?.reviewer??null,...result};
    records.push(record);
-   if(record.status==='FAIL')issues.push(record);
+   if(record.status==='FAIL'){applicability.verifiedViolationUnits++;issues.push(record);}
  }
- const captures=[...i.frames.values()].map(f=>({id:f.id,status:f.complete?'OK':'FAIL',...(f.complete?{}:{reason:f.reason||'Incomplete runtime capture'})}));
+ const captures=[...i.frames.values()].filter(f=>f.complete).map(f=>({id:f.id,complete:true}));
  const missingCaptures=plan.views.filter(v=>!i.frames.get('view:'+v.id)?.complete).map(v=>v.id);
  const missingTraces=(plan.scenarios||[]).filter(s=>!verifiedTrace(plan,i.prepared.evidence,s.id,i.frames)).map(s=>s.id);
  const missingFeatures=[...i.features.values()].filter(f=>f.state==='present'&&!coveredFeatures.has(f.id)).map(f=>f.id);
  const unreviewedScenarios=(plan.scenarios||[]).filter(s=>!coveredScenarios.has(s.id)).map(s=>s.id);
  const omittedFeatures=[...i.features.values()].filter(f=>f.state==='outside-scope').map(f=>f.id);
+ if(!baseReport)work.push(workItem('measure-rule','Execute the deterministic observation stage'));
+ else if(Array.isArray(baseReport.work)&&baseReport.work.length)work.push(...baseReport.work);
+ else if(!verdicts.has(baseReport.automaticVerdict??baseReport.verdict))work.push(workItem('measure-rule','Complete the deterministic observation stage with actual measurements'));
+ else if((baseReport.automaticVerdict??baseReport.verdict)==='FAIL'&&!baseReport.findings?.some(r=>r.status==='FAIL'&&words(r.reason)))work.push(workItem('measure-rule','Reproduce the reported automatic violation with an actual measured finding'));
+ if(!applicability.verifiedApplicableUnits)work.push(workItem('inspect-source','Verify applicable HIG requirements; classifying all units as irrelevant cannot complete verification'));
+ for(const id of missingCaptures)work.push(workItem('capture-view',i.frames.get('view:'+id)?.reason||'Capture the required screenshot and DOM pair',{view:id}));
+ for(const id of missingTraces)work.push(workItem('replay-scenario','Execute and capture the required real action trace',{scenario:id}));
+ for(const id of missingFeatures)work.push(workItem('complete-feature','Verify applicable HIG requirements for this present feature',{featureId:id}));
+ for(const id of unreviewedScenarios)work.push(workItem('review-scenario','Review the executed user action and every paired checkpoint against applicable HIG requirements',{scenario:id}));
+ for(const id of omittedFeatures)work.push(workItem('restore-scope','Restore this feature to the full verification plan',{featureId:id}));
+ const ordered=orderWork(work),progress=workSummary(ordered);
  const automatic=baseReport?.automaticVerdict??baseReport?.verdict;
- const auto=automatic==='OK'?'OK':'FAIL';
- const gateFailures=[];
- const gate=(failureKind,reason,extra={})=>gateFailures.push({status:'FAIL',failureKind,reason,problems:[reason],...extra});
- if(auto==='FAIL')gate('automatic-checks',baseReport?.automaticReason||baseReport?.reason||'Automatic checks were missing or failed',{details:baseReport?.reasons||[]});
- if(!applicability.verifiedApplicableUnits)gate('no-applicable-checks','No applicable HIG requirement was successfully verified; exclusions alone cannot produce OK');
- for(const id of missingCaptures)gate('missing-evidence','Required screenshot and DOM capture is missing or invalid: '+id,{view:id});
- for(const id of missingTraces)gate('action-failed','Required real action trace was not verified: '+id,{scenario:id});
- for(const id of missingFeatures)gate('incomplete-review','No applicable HIG requirement was successfully verified for present feature: '+id,{featureId:id});
- for(const id of unreviewedScenarios)gate('incomplete-review','No applicable behavioral HIG requirement verified this planned scenario: '+id,{scenario:id});
- for(const id of omittedFeatures)gate('excluded-scope','Feature excluded from full HIG verification: '+id,{featureId:id});
- const verdict=counts.FAIL||gateFailures.length?'FAIL':'OK';
- const reasons=[...gateFailures,...issues.map(r=>({status:'FAIL',unitId:r.unitId,topic:r.topic,url:r.url,reason:r.reason,failureKind:r.failureKind}))];
- const reason=verdict==='OK'?'All source units, applicable requirements, and required runtime checks are verified':counts.FAIL+' failed source unit(s), '+gateFailures.length+' failed coverage gate(s): '+(reasons[0]?.reason||'Verification failed');
- const report={version:2,verdict,reason,reasons,scope:plan.scope,platform:plan.platform,binding:i.binding,scopeLimit:'All synchronized HIG source units are accounted for. Agent visual interpretation and applicability are not independently guaranteed by software. This is not Apple certification.',automaticVerdict:auto,automaticCounts:baseReport?.counts??null,corpus:i.corpus.counts,counts,applicability,coverage:{submittedUnits:decisions.size,totalUnits:i.corpus.units.length,unreviewedUnits:applicability.unreviewedUnits,failedUnits:counts.FAIL,allUnitsDisposed:applicability.unreviewedUnits===0,verifiedApplicableUnits:applicability.verifiedApplicableUnits},gateFailures,captures,missingCaptures,missingTraces,missingFeatures,unreviewedScenarios,omittedFeatures,reviewFiles:files,unresolvedSourceLinks:i.corpus.unresolvedLinks,records};
+ const auto=verdicts.has(automatic)?{automaticVerdict:automatic}:{};
+ const automaticDefects=(baseReport?.findings||[]).filter(x=>x.status==='FAIL'&&words(x.reason));
+ const reasons=[...automaticDefects.map(r=>({rule:r.rule,where:r.where,reason:r.reason,source:r.source})),...issues.map(r=>({unitId:r.unitId,topic:r.topic,url:r.url,reason:r.reason}))];
+ const outcome=progress.ready?{verdict:counts.FAIL||automatic==='FAIL'?'FAIL':'OK',reason:counts.FAIL||automatic==='FAIL'?(reasons[0]?.reason||baseReport?.reason||'Observed violation of an applicable requirement'):'All required HIG checks were executed and satisfy their criteria'}:{};
+ const report={version:3,kind:progress.ready?'verification-report':'verification-work',...progress,...outcome,...auto,reasonedViolations:reasons,scope:plan.scope,platform:plan.platform,binding:i.binding,scopeLimit:'Full synchronized corpus review with actual visual and structural observations. Source applicability and visual semantics still require the reviewing agent.',automaticCounts:baseReport?.counts??null,corpus:i.corpus.counts,counts,applicability,coverage:{submittedUnits:decisions.size,completedUnits:records.length,totalUnits:i.corpus.units.length,unreviewedUnits:applicability.unreviewedUnits,verifiedApplicableUnits:applicability.verifiedApplicableUnits},captures,missingCaptures,missingTraces,missingFeatures,unreviewedScenarios,omittedFeatures,reviewFiles:files,unresolvedSourceLinks:i.corpus.unresolvedLinks,records};
+ const queuePath=join(dir,'work.json');
+ await writeJSON(queuePath,{binding:i.binding,work:ordered});
  const path=resolve(out||join(dir,'full-report.json'));await mkdir(dirname(path),{recursive:true,mode:0o700});await writeJSON(path,report);
- const ordered=[...gateFailures,...issues.filter(r=>r.failureKind==='violation'),...issues.filter(r=>r.failureKind!=='violation')];
- return {reportPath:path,verdict,reason,reasons:reasons.slice(0,30),scope:plan.scope,scopeLimit:report.scopeLimit,binding:i.binding,automaticVerdict:auto,corpus:report.corpus,counts,applicability,coverage:report.coverage,gateFailures,missingCaptures,missingTraces,findings:ordered.slice(0,30),totalFindings:ordered.length,report};
+ return {reportPath:path,workPath:queuePath,...progress,...outcome,...auto,scope:plan.scope,binding:i.binding,corpus:report.corpus,counts,applicability,coverage:report.coverage,reasonedViolations:reasons.slice(0,30),findings:issues.slice(0,30),totalFindings:issues.length,report};
 }

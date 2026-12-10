@@ -8,6 +8,7 @@ import { capture,collectBrowserView } from './verification/browser.mjs';
 import { loadVerifiedEvidence } from './verification/evidence.mjs';
 import { buildCorpus } from './verification/corpus.mjs';
 import { reviewInit,reviewBatch,fullAudit,validateFullPlan } from './verification/full-review.mjs';
+import { workItem,workSummary } from './verification/work.mjs';
 
 const HELP='HIG complete-corpus verification (Node.js 26+)\n\n'
  +'rules [--workspace path] [--platform ios|web|...]   List deterministic checks and source bindings\n'
@@ -18,20 +19,21 @@ const HELP='HIG complete-corpus verification (Node.js 26+)\n\n'
  +'audit plan.json evidence.json [--out report.json]    Automatic checks only; never final whole-corpus OK\n'
  +'review-init plan.json evidence.json review-dir      Freeze complete corpus, plan and paired runtime captures\n'
  +'review-batch review-dir [--topic topic] [--limit n]  Read pending source units and actual evidence paths\n'
- +'full-audit plan.json evidence.json review-dir       Final gate for every source disposition and paired evidence\n'
+ +'next plan.json evidence.json review-dir             Recompute mandatory work queue; execute all returned actions\n'
+ +'full-audit plan.json evidence.json review-dir       Return a verdict only after every verification operation is executed\n'
  +'run plan.json out-dir                               Capture + automatic checks + initialize complete review\n'
  +'Options: --workspace path, --allow-remote, --browser name, --out path, --topic topic, --limit n, --offset n, --include-reviewed.\n'
- +'Exit: 0 final OK / utility success; 1 every FAIL, including missing evidence, incomplete review and execution errors.\n';
+ +'Exit: 0 final OK / successful utility; 1 verified product violation; 2 continue required verification work (no verdict).\n';
 const json=async path=>JSON.parse(await readFile(path,'utf8'));
 export async function audit(plan,evidencePath,{workspace,out,client}={}){
  validatePlan(plan,ruleMap,platforms);
  const {evidence}=await loadVerifiedEvidence(plan,evidencePath),base=dirname(resolve(evidencePath));
  const sources=await bindSources({workspace,platform:plan.platform,additional:plan.additionalRules||[],client});
- const measured=evaluate(plan,evidence,sources);
- const pendingReason='Full HIG review and paired visual/DOM verification have not been completed; run full-audit after reviewing every source unit';
- const report={...measured,stage:'automatic-checks-only',automaticVerdict:measured.verdict,automaticReason:measured.reason,verdict:'FAIL',finalVerdict:'FAIL',reason:measured.verdict==='FAIL'?measured.reason:pendingReason,reasons:[...measured.reasons,{status:'FAIL',failureKind:'incomplete-review',reason:pendingReason}],completion:pendingReason},path=resolve(out||join(base,'automatic-report.json'));
+ const measured=evaluate(plan,evidence,sources),{verdict,reason,...rest}=measured;
+ const report={...rest,stage:'automatic-observation',...(measured.ready?{automaticVerdict:verdict,automaticReason:reason}:{}),completion:'Execute the remaining automatic and full-source review operations; only full-audit produces a product verification verdict.'};
+ const path=resolve(out||join(base,'automatic-report.json'));
  await mkdir(dirname(path),{recursive:true,mode:0o700});await writeFile(path,JSON.stringify(report,null,2)+'\n',{mode:0o600});
- return {reportPath:path,verdict:report.verdict,reason:report.reason,reasons:report.reasons.slice(0,40),automaticVerdict:report.automaticVerdict,automaticReason:report.automaticReason,scope:report.scope,scopeLimit:report.scopeLimit,counts:report.counts,higSnapshot:report.higSnapshot,coverage:report.coverage,findings:report.findings.slice(0,40),totalFindings:report.findings.length,report};
+ return {reportPath:path,ready:report.ready,remainingWork:report.remainingWork,nextActions:report.nextActions,automaticVerdict:report.automaticVerdict,automaticReason:report.automaticReason,scope:report.scope,scopeLimit:report.scopeLimit,counts:report.counts,higSnapshot:report.higSnapshot,coverage:report.coverage,findings:report.findings.slice(0,40),totalFindings:report.findings.length,report};
 }
 function parse(argv){
  const args=[],options={};
@@ -56,11 +58,13 @@ async function dispatch(argv){
    return {snapshotId:corpus.snapshotId,corpusHash:corpus.corpusHash,counts:corpus.counts,documents:corpus.documents,unresolvedLinks:corpus.unresolvedLinks};
  }
  if(command==='review-batch'&&rest.length===1)return reviewBatch(rest[0],options);
- if(['review-init','full-audit'].includes(command)&&rest.length===3){
+ if(['review-init','full-audit','next'].includes(command)&&rest.length===3){
    const plan=await json(rest[0]);validateFullPlan(plan);
    if(command==='review-init')return reviewInit(plan,rest[1],rest[2],options);
    const auto=await audit(plan,rest[1],{workspace:options.workspace,out:join(resolve(rest[2]),'automatic-report.json')});
-   return fullAudit(plan,rest[1],rest[2],{workspace:options.workspace,out:options.out,baseReport:auto.report});
+   const result=await fullAudit(plan,rest[1],rest[2],{workspace:options.workspace,out:options.out,baseReport:auto.report});
+   if(command==='next'){const {verdict,reason,...progress}=result;return {...progress,...(result.ready?{instruction:'All operations executed. Run full-audit to obtain the final OK/FAIL verdict.'}:{instruction:'Execute the queued actions; do not terminate, skip or convert them into test results.'})};}
+   return result;
  }
  if(!['capture','audit','run'].includes(command)||rest.length!==2)throw Error(HELP);
  const plan=await json(rest[0]);validatePlan(plan,ruleMap,platforms);
@@ -71,18 +75,20 @@ async function dispatch(argv){
  if(command==='run')validateFullPlan(plan);
  const captured=await capture(plan,{out:rest[1],allowRemote:options.allowRemote,browserName:options.browser});
  if(command==='capture'){
-   const views=captured.evidence.views.map(v=>({id:v.id,status:v.error?'FAIL':'OK',...(v.error?{reason:v.error}:{}),nodes:v.nodes?.length}));
-   const scenarios=captured.evidence.scenarios.map(s=>({id:s.id,status:s.error?'FAIL':'OK',...(s.error?{reason:s.error}:{}),checkpoints:s.checkpoints.length}));
-   const errors=[...views,...scenarios].filter(x=>x.status==='FAIL');
-   return {captureStatus:errors.length?'FAIL':'OK',...(errors.length?{verdict:'FAIL',reason:errors.map(e=>e.id+': '+e.reason).join('; ')}:{}),evidencePath:captured.path,views,scenarios};
+   const views=captured.evidence.views.map(v=>({id:v.id,captured:!v.error&&v.captureConsistent===true&&v.geometryComplete===true&&v.domTree?.complete===true&&!(v.limitations||[]).length,error:v.error??null,nodes:v.nodes?.length}));
+   const scenarios=captured.evidence.scenarios.map(s=>({id:s.id,captured:!s.error&&s.checkpoints.every(c=>c.frame?.captureConsistent===true&&c.frame?.geometryComplete===true&&c.frame?.domTree?.complete===true&&!(c.frame?.limitations||[]).length&&!Object.keys(c.probeErrors||{}).length),error:s.error??null,checkpoints:s.checkpoints.length}));
+   const work=[...views.filter(v=>!v.captured).map(v=>workItem('capture-view',v.error||'Recapture the incomplete screenshot and DOM pair',{view:v.id})),...scenarios.filter(s=>!s.captured).map(s=>workItem('replay-scenario',s.error||'Re-execute the incomplete action trace',{scenario:s.id}))];
+   return {...workSummary(work),evidencePath:captured.path,views,scenarios};
  }
  const auto=await audit(plan,captured.path,{workspace:options.workspace,out:join(resolve(rest[1]),'automatic-report.json')});
  const review=await reviewInit(plan,captured.path,join(resolve(rest[1]),'full-review'),options);
- return {verdict:'FAIL',reason:auto.automaticVerdict==='FAIL'?auto.automaticReason:'Complete HIG source review is required before OK; '+review.pending+' source unit(s) have no submitted review',reasons:auto.reasons,automaticVerdict:auto.automaticVerdict,automaticReportPath:auto.reportPath,automaticCounts:auto.counts,evidencePath:captured.path,...review,completion:'Inspect actual screenshot and DOM evidence, submit complete source review batches, then run full-audit.'};
+ const result=await fullAudit(plan,captured.path,review.reviewDir,{workspace:options.workspace,baseReport:auto.report});
+ const {verdict,reason,report,...progress}=result;
+ return {...progress,reviewDir:review.reviewDir,indexPath:review.indexPath,evidencePath:captured.path,automaticReportPath:auto.reportPath,captures:review.captures,instruction:'Execute the required work in nextActions. Use review-batch to inspect source and actual paired evidence, correct or recapture as needed, and repeat next until all work is executed. Only then use full-audit.'};
 }
 export async function run(argv){
  try{return await dispatch(argv);}
- catch(e){return {verdict:'FAIL',failureKind:'execution-or-input-error',reason:e.message||String(e)};}
+ catch(e){const item=workItem('repair-execution',e.message||String(e),{command:argv});return {...workSummary([item]),instruction:'Correct the execution problem and repeat the requested operation. No product verdict has been issued.'};}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
@@ -91,6 +97,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
    if(result.help)console.log(result.help);
    else if(result.collector)console.log(result.collector);
    else {const {report,...summary}=result;console.log(JSON.stringify(summary,null,2));}
-   if(result.verdict==='FAIL'||result.captureStatus==='FAIL'||result.complete===false)process.exitCode=1;
- }catch(e){console.error(JSON.stringify({verdict:'FAIL',failureKind:'execution-or-input-error',reason:e.message||String(e)}));process.exitCode=1;}
+   if(result.verdict==='FAIL')process.exitCode=1;
+   else if(result.ready===false||result.complete===false)process.exitCode=2;
+ }catch(e){console.error(JSON.stringify({...workSummary([workItem('repair-execution',e.message||String(e))]),instruction:'Correct the execution problem and retry; no verification verdict was issued.'}));process.exitCode=2;}
 }

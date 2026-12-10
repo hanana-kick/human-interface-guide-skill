@@ -10,7 +10,7 @@ Read the target HIG articles first (using the original sections and visual examp
 
 Run the actual app. For web use the capture adapter below. For other environments use a real runtime inspector (native view hierarchy, accessibility tree, UI testing harness, screenshot and action tool). Keep unit systems separate. Examine the screenshots themselves, including states the automated geometry collector does not understand. Do not generate fake measurements or action records. Source inspection may suggest a defect but is not evidence that the runtime actually behaves that way.
 
-Use the report to repair the causes, then run the same plan again and inspect affected nearby screens. When a check cannot be measured, the rule or scope is not verified. Do not edit the report to obtain a pass. If a rule has an intentional exception, identify the exact target and document the reason in the plan; keep exceptions visible in the report.
+Use the report to repair the causes, then run the same plan again and inspect affected nearby screens. When a measurement is missing, obtain the actual measurement by fixing or adding the observation adapter and executing the check again. Do not edit the report to obtain a pass. If a rule has an intentional exception, identify the exact target and document the reason in the plan; keep exceptions visible in the report.
 
 ## Commands
 
@@ -28,7 +28,7 @@ node scripts/verify.mjs run /path/to/plan.json /path/to/evidence
 
 `capture` produces evidence.json and screenshots. `audit` validates the plan hash, actual screenshot files, observed geometry and action checkpoints; it writes report.json (or --out). `run` combines capture and automatic checks, then initializes the full-corpus review. A pinned source and reviewScope feature inventory are required for run; see full-review.md. All reading/binding/auditing operations are local; they never refresh HIG. Options: --workspace for a custom local HIG corpus; --browser chromium|firefox|webkit for capture; --allow-remote only for a specifically authorized isolated remote test target. Default capture accepts loopback URLs. It uses a fresh browser context for each view and scenario, blocks cross-origin navigation, and does not run arbitrary application JavaScript from the plan. Do not test destructive behavior against live user data. Use disposable fixtures, a test account and seeded records. Capture and report files remain local and can contain private test data; do not commit them.
 
-Exit codes: 0 final OK or successful utility; 1 FAIL (including defects, missing evidence, incomplete review, invalid inputs, and execution errors). The audit and run commands return final FAIL until complete HIG review succeeds; automaticVerdict identifies the separate automatic-check stage.
+Exit codes: 0 final OK or successful utility; 1 final observed FAIL; 2 required execution work, not a verdict. `audit` reports automatic measurements only. `run` initializes the required full-corpus work. Execute `nextActions`, rerun `next` and obtain the final verdict through `full-audit`.
 
 ### Browser setup
 
@@ -69,7 +69,7 @@ For views, optional minFontSize/minControlSize provide project thresholds on non
 
 ### Interaction scenarios
 
-Each scenario has id, rule, view, and ordered steps. Actions use actual UI input, not source-code handler invocation. Browser actions: click, fill (value), press (key; selector optional), hover, down, up, scroll, waitVisible, waitHidden. Observe checkpoints contain a name and probes object. Each probe specifies a selector and property: visible, exists, enabled, checked, selected, focused, hit (center sample), text, value, attribute (name), style (computed visual properties), count, progress (normalized 0..1), determinate, menuDepth (nested menu ancestry), or url (no selector). Use stable selectors identifying real visible outcomes, not a fabricated pass flag. The engine verifies the planned action order and all probe/checkpoint evidence.
+Each scenario has id, rule, view, and ordered steps. Actions use actual UI input, not source-code handler invocation. Browser actions: click, clickAt (actual viewport coordinates x/y), fill (value), press (key; selector optional), hover, down, up, scroll, waitVisible, waitHidden. Observe checkpoints contain a name and probes object. Each probe specifies a selector and property: visible, exists, enabled, checked, selected, focused, hit (center sample), text, value, attribute (name), style (computed visual properties), count, progress (normalized 0..1), determinate, menuDepth (nested menu ancestry), or url (no selector). Use stable selectors identifying real visible outcomes, not a fabricated pass flag. The engine verifies the planned action order and all probe/checkpoint evidence.
 
 Required checkpoint names and keys for built-in UX scenarios:
 
@@ -93,7 +93,7 @@ Required checkpoint names and keys for built-in UX scenarios:
 
 UX-ALERT-BUTTONS is a static alert action count check. Use action count rather than counting unrelated accessory/help controls as primary actions.
 
-Use conditions from the actual HIG text. For example, don't apply uncommon irreversible deletion rules to an ordinary undoable deletion; don't require a custom-button press-state test for system controls that aren't under review. In browser tests, a failed action can indicate a product defect or an invalid test selector, so the engine reports incomplete action evidence until the cause is resolved. A hit probe samples a control center; it is not proof of its complete accessible hit region or focus trap.
+Use conditions from the actual HIG text. For example, don't apply uncommon irreversible deletion rules to an ordinary undoable deletion; don't require a custom-button press-state test for system controls that aren't under review. An action error can indicate an invalid locator or real product obstruction. Inspect the actual target and fix the action route, replay it, and capture its actual outcome. Do not judge a product from a tool exception. A hit probe samples a control center; it is not proof of its complete accessible hit region or focus trap.
 
 ### Additional applicable guidelines
 
@@ -131,15 +131,15 @@ The evidence file contains:
 - Group evidence contains id and actual resolved member node IDs (in distinct membership), parentId for containment. Optional inferred groups can include axis and uniformExpected.
 - For each scenario: id, events ordered exactly like the plan's steps, each {index,action,selector (null for none),ok}, and checkpoints {name,index,values,probeErrors,screenshot}. Captures must be actual user actions and real before/after observations. Record errors and unavailable states. A screenshot file must exist and match its digest.
 
-Native tooling integration is deliberately host-specific. This portable contract does not by itself capture a native macOS/iOS/visionOS application, measure unseen accessibility bounds, or replace a real XCUITest. Treat unobserved native properties as unverified and disclose them.
+Native tooling integration is deliberately host-specific. This portable contract does not by itself capture a native macOS/iOS/visionOS application, measure unseen accessibility bounds, or replace a real XCUITest. Obtain unobserved native properties through the real runtime inspector or read-only adapter and execute the requirement.
 
 ## Rules and verdicts
 
 Built-in rule IDs and their sources are listed by rules; the source matcher checks relevant section markers and key phrases, not every nuance of HIG changes. A source binding that is missing or changed requires review. Project thresholds and derived geometric tolerances are distinguished from Apple recommendations. Web checks for contrast apply WCAG size conditions when measurable (not native pt). Complex compositing and gradients, text drawing in canvas, arbitrary icons and meaning, localization and unvisited screens require separate observation. A real browser test proves the fixture and that adapter, not every possible renderer.
 
 - OK: the measured requirement has been established by the required evidence.
-- FAIL: any violation, missing measurement, uncertain intent, unexecuted check, missing source, invalid input, or incomplete verification. Every FAIL carries a reason; failureKind distinguishes missing evidence from an observed violation.
+- FAIL: an executed measurement contradicts its applicable criterion. Every FAIL carries the actual reason. Missing measurement, uncertain intent, unexecuted checks, missing sources, invalid inputs and observation errors become required execution tasks, not verification results.
 
 Only OK and FAIL are verdicts. Unscheduled automatic rule catalog entries are inventory metadata, not passed tests; the full corpus review still determines their applicability. Notes about intended exceptions never waive a failed check.
 
-The automaticVerdict is limited to measured and required automatic checks in the plan. The report verdict and finalVerdict are FAIL until full-audit succeeds. Review the full report.json including coverage, ruleCoverage, exceptions, and results; the CLI displays at most 40 findings. A scoped OK doesn't claim that all HIG articles, visual surfaces, tasks, accessibility settings or platforms were tested. Use the screenshots and additional checks for the rest. The skill cannot claim actual human satisfaction from these tests.
+The automaticVerdict is limited to measured and required automatic checks in the plan. The automatic stage emits no verdict while required automatic work remains. The final product verdict is issued only by full-audit after the complete corpus review is executed. Review the full report.json including coverage, ruleCoverage, exceptions, and results; the CLI displays at most 40 findings. A scoped OK doesn't claim that all HIG articles, visual surfaces, tasks, accessibility settings or platforms were tested. Use the screenshots and additional checks for the rest. The skill cannot claim actual human satisfaction from these tests.

@@ -232,6 +232,11 @@ async function act(page,step){
  const l=step.selector?page.locator(step.selector):null;
  const timeout=Math.min(15000,Math.max(100,step.timeoutMs??5000));
  if(step.action==='up'){await page.mouse.up();return;}
+ if(step.action==='clickAt'){
+   const viewport=page.viewportSize();
+   if(!Number.isFinite(step.x)||!Number.isFinite(step.y)||step.x<0||step.y<0||!viewport||step.x>=viewport.width||step.y>=viewport.height)throw Error('Coordinate action is outside the actual viewport');
+   await page.mouse.click(step.x,step.y);return;
+ }
  if(step.action==='scroll'){if(l)await l.scrollIntoViewIfNeeded({timeout});else await page.mouse.wheel(step.dx??0,step.dy??0);return;}
  if(!l&&step.action==='press'){await page.keyboard.press(step.key);return;}
  if(!l)throw Error('Action requires a selector');
@@ -244,20 +249,44 @@ async function act(page,step){
  else if(step.action==='waitHidden')await l.waitFor({state:'hidden',timeout});
  else throw Error('Unsupported action '+step.action);
 }
-async function snapshotFrame(page,spec,out,name){
- const frame=await page.evaluate(collectBrowserView,spec);
- let ariaSnapshot=null,ariaError=null;
- try{ariaSnapshot=await page.locator('body').ariaSnapshot({timeout:5000});}
- catch(e){ariaError=e.message;}
- const screenshot=await shot(page,out,name);
- const after=await page.evaluate(collectBrowserView,spec);
- const stable=hash(frame.domTree)===hash(after.domTree)&&hash(frame.viewport)===hash(after.viewport);
- frame.domTree.accessibility=ariaSnapshot;
- if(ariaError)frame.domTree.accessibilityError=ariaError;
- frame.captureConsistent=stable;
- if(!stable)frame.limitations=[...(frame.limitations||[]),'DOM changed between visual capture and the surrounding observations; recapture a stable state'];
- frame.screenshot=screenshot;
- return frame;
+// Retry *observation* while holding the same user-visible state. Never
+// blindly repeat an action that might mutate server-side data.
+export async function snapshotFrame(page,spec,out,name,{probes,attempts=3,observe=collectBrowserView,save=shot}={}){
+ const diagnostics=[];
+ let last=null;
+ async function collectProbes(){
+   const values={},errors={};
+   for(const [key,p] of Object.entries(probes||{})){try{values[key]=await probe(page,p);}catch(e){errors[key]=e.message;}}
+   return {values,errors};
+ }
+ for(let attempt=1;attempt<=attempts;attempt++){
+   try{
+     const frame=await page.evaluate(observe,spec);
+     const beforeProbes=await collectProbes();
+     let ariaSnapshot=null,ariaError=null;
+     try{ariaSnapshot=await page.locator('body').ariaSnapshot({timeout:5000});}
+     catch(e){ariaError=e.message;}
+     const screenshot=await save(page,out,name);
+     const afterProbes=await collectProbes();
+     const after=await page.evaluate(observe,spec);
+     const stable=hash(frame.domTree)===hash(after.domTree)&&hash(frame.viewport)===hash(after.viewport)&&hash(beforeProbes.values)===hash(afterProbes.values)&&!Object.keys(beforeProbes.errors).length&&!Object.keys(afterProbes.errors).length;
+     frame.domTree.accessibility=ariaSnapshot;
+     if(ariaError)frame.domTree.accessibilityError=ariaError;
+     frame.captureConsistent=stable;
+     frame.screenshot=screenshot;
+     if(!stable)frame.limitations=[...(frame.limitations||[]),'State or probe values changed between the screenshot and DOM observations'];
+     const stableGeometry=stable&&frame.geometryComplete===true&&frame.domTree.complete===true&&!(frame.limitations||[]).length;
+     last={frame,values:afterProbes.values,probeErrors:{...beforeProbes.errors,...afterProbes.errors}};
+     if(stableGeometry){frame.captureAttempts=attempt;frame.captureDiagnostics=diagnostics;return last;}
+     diagnostics.push({attempt,reason:[...(frame.limitations||[]),...(frame.domTree.limitations||[]),...Object.values(last.probeErrors)].join('; ')||'Incomplete paired observation'});
+     // A permanent unsupported surface needs another inspector, not a blind
+     // retry loop. Transient instability and probe errors are retried here.
+     if(stable&&(!frame.geometryComplete||!frame.domTree.complete||frame.limitations?.length))break;
+   }catch(e){diagnostics.push({attempt,reason:e.message||String(e)});}
+ }
+ if(!last)throw Error('Paired capture attempts exhausted: '+diagnostics.map(d=>d.reason).join('; '));
+ last.frame.captureAttempts=diagnostics.length;last.frame.captureDiagnostics=diagnostics;
+ return last;
 }
 async function shot(page,out,name){
  const path=name+'.png',data=await page.screenshot({path:join(out,path),animations:'allow',timeout:15000});
@@ -293,7 +322,7 @@ export async function capture(plan,{out,allowRemote=false,browserName='chromium'
      let context;
      try{const opened=await pageFor(v);context=opened.context;const page=opened.page;
        const observed=await snapshotFrame(page,v,dir,'view-'+v.id);
-       evidence.views.push(observed);
+       evidence.views.push(observed.frame);
      }catch(e){evidence.views.push({id:v.id,error:e.message});}
      finally{await context?.close();}
    }
@@ -301,12 +330,10 @@ export async function capture(plan,{out,allowRemote=false,browserName='chromium'
      let context;const entry={id:s.id,events:[],checkpoints:[]};evidence.scenarios.push(entry);
      try{const opened=await pageFor(plan.views.find(v=>v.id===s.view));context=opened.context;const page=opened.page;
        for(const [index,step] of s.steps.entries()){
-         const event={index,action:step.observe?'observe':step.action,selector:step.selector??null,ok:false,time:new Date().toISOString()};entry.events.push(event);
+         const event={index,action:step.observe?'observe':step.action,selector:step.selector??null,...(step.action==='clickAt'?{x:step.x,y:step.y}:{}),ok:false,time:new Date().toISOString()};entry.events.push(event);
          if(step.observe){
-           const values={},probeErrors={};
-           for(const [name,p] of Object.entries(step.probes)){try{values[name]=await probe(page,p);}catch(e){probeErrors[name]=e.message;}}
            const baseView=plan.views.find(v=>v.id===s.view);
-           const frame=await snapshotFrame(page,{...baseView,groups:[]},dir,'scenario-'+s.id+'-'+step.observe);
+           const {frame,values,probeErrors}=await snapshotFrame(page,{...baseView,groups:[]},dir,'scenario-'+s.id+'-'+step.observe,{probes:step.probes});
            entry.checkpoints.push({name:step.observe,index,values,probeErrors,screenshot:frame.screenshot,frame});
          }else await act(page,step);
          event.ok=true;

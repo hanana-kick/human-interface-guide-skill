@@ -1,7 +1,7 @@
 name: HIG verification
 on:
   push:
-    branches: [main, "test/full-hig-review"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -42,6 +42,8 @@ jobs:
           assert.equal(corpus.counts.mediaUnits,sync.media);
           assert.equal(corpus.units.length,corpus.counts.totalUnits);
           assert.ok(corpus.documents.every(d=>d.authoredLines===d.coveredLines));
+          assert.equal(sync.aliases['spatial-interactions'],'nearby-interactions');
+          assert.ok(!corpus.unresolvedLinks.some(l=>l.id==='spatial-interactions'));
           console.log(JSON.stringify({fullCorpus:corpus.counts,unresolvedSources:corpus.unresolvedLinks},null,2));
           const bad=Object.entries(r.sources.bindings).filter(([,s])=>s.state!=='matched');
           console.log(JSON.stringify({rules:r.rules.length,matched:r.rules.length-bad.length,unmatched:bad,limits:r.sources.limits,snapshot:r.sources.snapshotId},null,2));

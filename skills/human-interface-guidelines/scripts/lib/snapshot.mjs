@@ -77,6 +77,15 @@ export function createSnapshotClient({workspace=defaultWorkspace(),fetcher=globa
             tried.add(link.id);
             const tail=link.id.split('/').at(-1);
             if(link.id.startsWith('components/')&&known.has(tail)){aliases[link.id]=tail;continue;}
+            // Apple's current Nearby interactions change log identifies its
+            // former title as Spatial interactions. Bind only when the current
+            // synchronized canonical article actually contains that evidence.
+            if(link.id==='spatial-interactions'&&known.has('nearby-interactions')){
+              const canonical=docs.find(d=>d.id==='nearby-interactions');
+              if(canonical&&/Changed (?:page )?title from Spatial interactions/i.test(canonical.markdown)){
+                aliases[link.id]='nearby-interactions';continue;
+              }
+            }
             if(tried.size>64){unresolvedLinks.push({...link,from:doc.id,reason:'Linked-topic discovery limit'});continue;}
             try{
               const extra=await remote.list(link.id),result=await remote.getMany([link.id]);

@@ -137,3 +137,15 @@ test('generated hook configurations target only startup/resume and preserve lite
   assert.equal(claude.hooks.SessionStart[0].hooks[0].onFailure,'continue');
   assert.equal(n,f.calls.length);
 });
+
+test('official renamed topic is resolved from its current change log, not skipped',async t=>{
+ const f=await fixture(t);
+ f.records.set(dataUrl(),index('', ['layout','nearby-interactions']));
+ f.records.set(dataUrl('nearby-interactions'),index('nearby-interactions'));
+ f.records.set(markdownUrl('nearby-interactions'),markdown('nearby-interactions','Changed page title from Spatial interactions.'));
+ f.records.set(markdownUrl('layout'),markdown('layout','[Spatial interactions](/design/human-interface-guidelines/spatial-interactions)'));
+ const sync=await f.client.sync();
+ assert.equal(sync.complete,true);assert.equal(sync.aliases['spatial-interactions'],'nearby-interactions');
+ assert.equal(sync.unresolvedLinks.length,0);assert.equal(sync.documents,3);
+ assert.equal((await f.client.getMany(['spatial-interactions'])).documents[0].id,'nearby-interactions');
+});

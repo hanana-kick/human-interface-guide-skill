@@ -26,9 +26,9 @@ test('all 16 visual rules and alert count detect deliberately injected defects; 
  const bad=evaluate(plan,bundle(plan,scene(true)),sources);
  assert.deepEqual([...failures(bad)].sort(),[...uiIds].sort());
  const good=evaluate(plan,bundle(plan,scene()),sources);
- assert.equal(good.counts.FAIL,0);assert.ok(good.coverageFailureCount>0);assert.match(good.reason,/No interaction scenarios/);
+ assert.equal(good.counts.FAIL,0);assert.ok(good.remainingWork>0);assert.ok(good.nextActions.some(w=>w.action==='complete-feature'));
  for(const id of uiIds)assert.equal(good.ruleCoverage[id].status,'OK',id);
- assert.equal(good.verdict,'FAIL','UX not exercised cannot certify scope');
+ assert.equal(Object.hasOwn(good,'verdict'),false,'UX not exercised must be executed before the automatic stage finishes');
 });
 const scenarios=[
  ['UX-PRESS',{before:{appearance:{bg:'white'}},pressed:{appearance:{bg:'gray'}}},{pressed:{appearance:{bg:'white'}}}],
@@ -71,16 +71,18 @@ for(const [rule,good,bad,options] of scenarios){
    assert.ok(failures(b).has(rule),JSON.stringify(b.findings.filter(x=>x.rule===rule)));
  });
 }
-test('unknown or missing probes and screenshots, source mismatch, missing views and changed plans cannot pass',()=>{
+test('missing probes, screenshots, sources and views are operations to execute, not product failures',()=>{
  const t=trace('UX-TOGGLE',scenarios.find(x=>x[0]==='UX-TOGGLE')[1]),plan=plans(viewPlan,[t.scenario]);
  const e=bundle(plan,scene(),[t.evidence]);e.scenarios[0].checkpoints[1].screenshot={};
- assert.equal(evaluate(plan,e,sources).verdict,'FAIL');
- const missing=bundle(plan,scene(),[]);assert.equal(evaluate(plan,missing,sources).verdict,'FAIL');
+ const absent=evaluate(plan,e,sources);
+ assert.equal(Object.hasOwn(absent,'verdict'),false);assert.equal(absent.counts.FAIL,0);
+ assert.ok(absent.nextActions.some(x=>x.action==='replay-scenario'));
+ const missing=bundle(plan,scene(),[]);assert.ok(evaluate(plan,missing,sources).work.some(x=>x.action==='replay-scenario'));
  assert.throws(()=>evaluate({...plan,scope:'changed'},e,sources),/exact plan/);
  const correct=bundle(plan,scene(),[trace('UX-TOGGLE',scenarios.find(x=>x[0]==='UX-TOGGLE')[1]).evidence]);
- assert.equal(evaluate(plan,correct,{bindings:{},limits:sources.limits}).verdict,'FAIL');
+ assert.ok(evaluate(plan,correct,{bindings:{},limits:sources.limits}).work.some(x=>x.action==='restore-source'));
  const incomplete=bundle(plan,scene(),[]);incomplete.views=[];
- assert.equal(evaluate(plan,incomplete,sources).verdict,'FAIL');
+ assert.ok(evaluate(plan,incomplete,sources).work.some(x=>x.action==='capture-view'));
 });
 test('web CSS pixels do not inherit native pt sizes; explicit project gap still fails',()=>{
  const plan={...plans(),platform:'web',views:[{...viewPlan,requireContrast:false}]};
@@ -94,7 +96,7 @@ test('web CSS pixels do not inherit native pt sizes; explicit project gap still 
 test('scoped intentional overlap exception does not waive unrelated failures',()=>{
  const plan=plans({...viewPlan,exceptions:[{rule:'UI-OVERLAP',targets:['#a','#b'],reason:'Intentional joined artwork control'}]});
  const result=evaluate(plan,bundle(plan,scene(true)),sources);
- assert.ok(result.exceptions.some(e=>e.rule==='UI-OVERLAP'&&e.status==='FAIL'&&e.reason));
+ assert.ok(result.exceptions.some(e=>e.rule==='UI-OVERLAP'&&e.reason));
  assert.ok(failures(result).has('UI-OVERLAP'));
  assert.ok(failures(result).has('UI-CLIP'));
 });
@@ -111,14 +113,14 @@ test('malformed plan, duplicated group membership and unsupported scenario rule 
  assert.throws(()=>validatePlan(p,ruleMap,platforms),/view ID/);
 });
 
-test('required automatic rules and missing measurements fail closed with reasons',()=>{
+test('required measurements cannot be skipped or counted as a product failure',()=>{
  const plan={...plans(),requiredRules:['UX-TAB-STATE','UI-CLIP']};
  const view=scene();delete view.nodes.find(n=>n.id==='a').clipped;
  const result=evaluate(plan,bundle(plan,view),sources);
- assert.equal(result.verdict,'FAIL');
- assert.equal(result.ruleCoverage['UX-TAB-STATE'].status,'FAIL');
- assert.match(result.ruleCoverage['UX-TAB-STATE'].reason,/no executed check/);
- assert.ok(result.findings.some(r=>r.rule==='UI-CLIP'&&r.status==='FAIL'&&r.failureKind==='missing-evidence'&&r.reason));
+ assert.equal(result.ready,false);assert.equal(Object.hasOwn(result,'verdict'),false);
+ assert.equal(result.counts.FAIL,0);
+ assert.ok(result.ruleCoverage['UX-TAB-STATE'].nextActions.some(x=>/no executed measurement/.test(x.reason)));
+ assert.ok(result.work.some(r=>r.rule==='UI-CLIP'&&r.action==='measure-rule'));
  assert.ok([...result.results,...result.coverage].every(r=>['OK','FAIL'].includes(r.status)&&(r.status!=='FAIL'||r.reason)));
  assert.deepEqual(Object.keys(result.counts).sort(),['FAIL','OK']);
 });

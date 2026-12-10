@@ -38,9 +38,10 @@ export function validatePlan(plan,ruleMap,platforms){
      if(step.observe){
        if(!id.test(step.observe)||names.has(step.observe)||!step.probes||typeof step.probes!=='object')throw Error('Invalid checkpoint in '+s.id);
        names.add(step.observe);
-     }else if(!['click','fill','press','hover','down','up','scroll','waitVisible','waitHidden'].includes(step.action))throw Error('Unsupported action in '+s.id);
+     }else if(!['click','clickAt','fill','press','hover','down','up','scroll','waitVisible','waitHidden'].includes(step.action))throw Error('Unsupported action in '+s.id);
    }
-   if(!names.size||!s.steps.some(x=>['click','fill','press','down','up','scroll'].includes(x.action)))throw Error('Scenario must include observed checkpoints and real actions: '+s.id);
+   if(!names.size||!s.steps.some(x=>['click','clickAt','fill','press','down','up','scroll'].includes(x.action)))throw Error('Scenario must include observed checkpoints and real actions: '+s.id);
+   for(const step of s.steps)if(step.action==='clickAt'&&(!finite(step.x)||!finite(step.y)||step.x<0||step.y<0||step.selector))throw Error('Coordinate click requires finite nonnegative x/y without selector');
    if(ext.has(s.rule)&&(!Array.isArray(s.assertions)||!s.assertions.length))throw Error('Additional rules require assertions');
    scenarios.add(s.id);
  }

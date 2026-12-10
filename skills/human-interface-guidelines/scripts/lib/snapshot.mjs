@@ -46,7 +46,7 @@ export function createSnapshotClient({workspace=defaultWorkspace(),fetcher=globa
     return {documents:docs,errors,complete:errors.length===0};
   }
   const evidence=(s,hit,doc)=>{
-    const line=hit.line??hit.snippet?.lineStart??1;
+    const line=hit.line??hit.snippet?.matchLine??hit.snippet?.lineStart??1;
     const section=doc?.sections?.filter(x=>x.lineStart<=line).at(-1);
     return {...hit,sourceUrl:section?.url||hit.url,source:doc?.source,path:doc?.path,snapshot:info(s)};
   };

@@ -192,9 +192,9 @@ export function parseLinks(markdown, id = '') {
 
 export function assetUrl(value) {
   if (typeof value !== 'string' || /[\s\\?#]|%2e|%2f|%5c|%00/i.test(value)) return null;
-  const path=value.replace(/^https:\/\/developer\.apple\.com(?=\/)/i,'').replace(/^\/?(images|videos)\//,'/$1/');
+  const path=value.replace(/^https:\/\/developer\.apple\.com(?=\/)/i,'').replace(/^\/?(?:tutorials\/)?(images|videos)\//,'/$1/');
   if(!/^\/(?:images|videos)\/com\.apple\.HIG\/[a-z0-9._~@%+-]+(?:\/[a-z0-9._~@%+-]+)*$/i.test(path) || path.split('/').some(x=>x==='.'||x==='..'))return null;
-  return ORIGIN+path;
+  return ORIGIN+'/tutorials'+path;
 }
 
 export function doccDetails(document,id) {

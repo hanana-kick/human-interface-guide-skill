@@ -17,7 +17,7 @@ export async function downloadMedia({workspace,snapshotId,asset,variant,fetcher=
   await mkdir(dir,{recursive:true,mode:0o700});
   if(!refresh){try{const r=JSON.parse(await readFile(path+'.json','utf8'));if(r.snapshotId===snapshotId&&r.url===url&&r.bytes>0&&(await stat(path)).size===r.bytes)return {...r,path,cacheStatus:'cached'};}catch{/* no valid asset */}}
   const response=await fetcher(url,{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(120000),headers:{Accept:types[ext]}});
-  if(response.status!==200){await response.body?.cancel?.();throw new Error('Media download failed: HTTP '+response.status);}
+  if(response.status!==200){await response.body?.cancel?.();throw new Error('Media download failed: HTTP '+response.status+' ('+url+')');}
   const type=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase(),declared=Number(response.headers.get('content-length')||0);
   if(type!==types[ext]&&type!=='application/octet-stream'){await response.body?.cancel?.();throw new Error('Unexpected media content type: '+type);}
   if(declared>max){await response.body?.cancel?.();throw new Error('Media exceeds size limit: '+max+' bytes; use official URL');}

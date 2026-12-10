@@ -53,7 +53,7 @@ test('sync includes root, all pages, anchors and metadata; fresh sync and local 
   assert.ok((await c.grep('Focus')).results.some(x=>x.sourceUrl.endsWith('#Official-heading')));
   await c.links('layout');
   const media=await c.media('layout#Official-heading');assert.equal(media.media.length,2);
-  assert.equal(media.media[0].variants[0].url,'https://developer.apple.com'+image);
+  assert.equal(media.media[0].variants[0].url,'https://developer.apple.com/tutorials'+image);
   assert.equal(f.calls.length,count);
 });
 test('media is fetched only on request, cached within snapshot, and video works separately',async t=>{

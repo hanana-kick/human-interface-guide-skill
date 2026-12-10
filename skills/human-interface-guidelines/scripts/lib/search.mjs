@@ -114,7 +114,7 @@ function bestSnippet(lines, terms) {
       bestCount = count;
     }
   }
-  return bestIndex < 0 ? null : excerpt(lines, bestIndex, 1);
+  return bestIndex < 0 ? null : { ...excerpt(lines, bestIndex, 1), matchLine: lines[bestIndex].line };
 }
 
 /** BM25 over title, abstract, and visible Markdown, with field weights 3/1.5/1. */

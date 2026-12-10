@@ -26,9 +26,9 @@ test('all 16 visual rules and alert count detect deliberately injected defects; 
  const bad=evaluate(plan,bundle(plan,scene(true)),sources);
  assert.deepEqual([...failures(bad)].sort(),[...uiIds].sort());
  const good=evaluate(plan,bundle(plan,scene()),sources);
- assert.equal(good.counts.FAIL,0);assert.equal(good.counts.INCONCLUSIVE,0);
- for(const id of uiIds)assert.equal(good.ruleCoverage[id].status,'PASS',id);
- assert.equal(good.verdict,'INCONCLUSIVE','UX not exercised cannot certify scope');
+ assert.equal(good.counts.FAIL,0);assert.ok(good.coverageFailureCount>0);assert.match(good.reason,/No interaction scenarios/);
+ for(const id of uiIds)assert.equal(good.ruleCoverage[id].status,'OK',id);
+ assert.equal(good.verdict,'FAIL','UX not exercised cannot certify scope');
 });
 const scenarios=[
  ['UX-PRESS',{before:{appearance:{bg:'white'}},pressed:{appearance:{bg:'gray'}}},{pressed:{appearance:{bg:'white'}}}],
@@ -63,8 +63,8 @@ for(const [rule,good,bad,options] of scenarios){
  test(rule+' passes only the expected runtime behavior and detects a violation',()=>{
    const t=trace(rule,good,options),plan=plans(viewPlan,[t.scenario]);
    const a=evaluate(plan,bundle(plan,scene(),[t.evidence]),sources);
-   assert.equal(a.ruleCoverage[rule].status,'PASS');
-   assert.equal(a.verdict,'PASS');
+   assert.equal(a.ruleCoverage[rule].status,'OK');
+   assert.equal(a.verdict,'OK');
    const corrupt=structuredClone(t.evidence);
    for(const c of corrupt.checkpoints)if(bad[c.name])c.values={...c.values,...bad[c.name]};
    const b=evaluate(plan,bundle(plan,scene(),[corrupt]),sources);
@@ -74,26 +74,28 @@ for(const [rule,good,bad,options] of scenarios){
 test('unknown or missing probes and screenshots, source mismatch, missing views and changed plans cannot pass',()=>{
  const t=trace('UX-TOGGLE',scenarios.find(x=>x[0]==='UX-TOGGLE')[1]),plan=plans(viewPlan,[t.scenario]);
  const e=bundle(plan,scene(),[t.evidence]);e.scenarios[0].checkpoints[1].screenshot={};
- assert.equal(evaluate(plan,e,sources).verdict,'INCONCLUSIVE');
- const missing=bundle(plan,scene(),[]);assert.equal(evaluate(plan,missing,sources).verdict,'INCONCLUSIVE');
+ assert.equal(evaluate(plan,e,sources).verdict,'FAIL');
+ const missing=bundle(plan,scene(),[]);assert.equal(evaluate(plan,missing,sources).verdict,'FAIL');
  assert.throws(()=>evaluate({...plan,scope:'changed'},e,sources),/exact plan/);
  const correct=bundle(plan,scene(),[trace('UX-TOGGLE',scenarios.find(x=>x[0]==='UX-TOGGLE')[1]).evidence]);
- assert.equal(evaluate(plan,correct,{bindings:{},limits:sources.limits}).verdict,'INCONCLUSIVE');
+ assert.equal(evaluate(plan,correct,{bindings:{},limits:sources.limits}).verdict,'FAIL');
  const incomplete=bundle(plan,scene(),[]);incomplete.views=[];
- assert.equal(evaluate(plan,incomplete,sources).verdict,'INCONCLUSIVE');
+ assert.equal(evaluate(plan,incomplete,sources).verdict,'FAIL');
 });
 test('web CSS pixels do not inherit native pt sizes; explicit project gap still fails',()=>{
  const plan={...plans(),platform:'web',views:[{...viewPlan,requireContrast:false}]};
  const view=scene(true);view.unit='css-px';
  const result=evaluate(plan,bundle(plan,view),sources);
- assert.equal(result.ruleCoverage['UI-FONT-MIN'].status,'NOT_TESTED');
- assert.equal(result.ruleCoverage['UI-CONTROL-MIN'].status,'NOT_TESTED');
+ assert.equal(result.ruleCoverage['UI-FONT-MIN'].scheduled,false);
+ assert.equal(result.ruleCoverage['UI-CONTROL-MIN'].scheduled,false);
+ assert.equal(Object.hasOwn(result.ruleCoverage['UI-FONT-MIN'],'status'),false);
  assert.ok(failures(result).has('UI-GAP'));
 });
 test('scoped intentional overlap exception does not waive unrelated failures',()=>{
  const plan=plans({...viewPlan,exceptions:[{rule:'UI-OVERLAP',targets:['#a','#b'],reason:'Intentional joined artwork control'}]});
  const result=evaluate(plan,bundle(plan,scene(true)),sources);
- assert.ok(result.exceptions.some(e=>e.rule==='UI-OVERLAP'));
+ assert.ok(result.exceptions.some(e=>e.rule==='UI-OVERLAP'&&e.status==='FAIL'&&e.reason));
+ assert.ok(failures(result).has('UI-OVERLAP'));
  assert.ok(failures(result).has('UI-CLIP'));
 });
 test('additional HIG rule has actual checkpoint assertions and reports unverified source separately',()=>{
@@ -101,10 +103,22 @@ test('additional HIG rule has actual checkpoint assertions and reports unverifie
  t.scenario.assertions=[{actual:{phase:'after',key:'value'},op:'eq',expected:'new'}];
  const plan={...plans(viewPlan,[t.scenario]),additionalRules:[{id:'EXT-SAVE',topic:'feedback',heading:'Best practices',requirement:'Saved state can be observed'}]};
  const bindings={...sources,extensions:[{id:'EXT-SAVE',state:'reviewed-by-plan',url:'https://developer.apple.com/design/human-interface-guidelines/feedback'}]};
- const e=bundle(plan,scene(),[t.evidence]);assert.equal(evaluate(plan,e,bindings).verdict,'PASS');
+ const e=bundle(plan,scene(),[t.evidence]);assert.equal(evaluate(plan,e,bindings).verdict,'OK');
  e.scenarios[0].checkpoints[1].values.value='old';assert.ok(failures(evaluate(plan,e,bindings)).has('EXT-SAVE'));
 });
 test('malformed plan, duplicated group membership and unsupported scenario rule fail validation',()=>{
  const p=structuredClone(plans());delete p.views[0].id;
  assert.throws(()=>validatePlan(p,ruleMap,platforms),/view ID/);
+});
+
+test('required automatic rules and missing measurements fail closed with reasons',()=>{
+ const plan={...plans(),requiredRules:['UX-TAB-STATE','UI-CLIP']};
+ const view=scene();delete view.nodes.find(n=>n.id==='a').clipped;
+ const result=evaluate(plan,bundle(plan,view),sources);
+ assert.equal(result.verdict,'FAIL');
+ assert.equal(result.ruleCoverage['UX-TAB-STATE'].status,'FAIL');
+ assert.match(result.ruleCoverage['UX-TAB-STATE'].reason,/no executed check/);
+ assert.ok(result.findings.some(r=>r.rule==='UI-CLIP'&&r.status==='FAIL'&&r.failureKind==='missing-evidence'&&r.reason));
+ assert.ok([...result.results,...result.coverage].every(r=>['OK','FAIL'].includes(r.status)&&(r.status!=='FAIL'||r.reason)));
+ assert.deepEqual(Object.keys(result.counts).sort(),['FAIL','OK']);
 });

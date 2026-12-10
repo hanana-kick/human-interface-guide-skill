@@ -1,6 +1,6 @@
 # Runtime observation and deterministic checks
 
-**This document describes the automatic measurement layer, not the final verification boundary.** Read [complete corpus review](full-review.md) for the mandatory all-HIG review workflow, paired screenshot/DOM evidence, and final gate. The 32 built-in checks are a subset. A report from audit is automatic-only; the CLI does not return final PASS until full-audit.
+**This document describes the automatic measurement layer, not the final verification boundary.** Read [complete corpus review](full-review.md) for the mandatory all-HIG review workflow, paired screenshot/DOM evidence, and final gate. The 32 built-in checks are a subset. A report from audit is automatic-only; the CLI does not return final OK until full-audit.
 
 This verifier detects defects in the rendered interface and deviations from HIG interaction patterns. It does not evaluate artistic beauty or claim that actual humans find an interface convenient. A rule's source is the local synchronized Apple document; a scoped pass is not a certification of full HIG compliance.
 
@@ -28,7 +28,7 @@ node scripts/verify.mjs run /path/to/plan.json /path/to/evidence
 
 `capture` produces evidence.json and screenshots. `audit` validates the plan hash, actual screenshot files, observed geometry and action checkpoints; it writes report.json (or --out). `run` combines capture and automatic checks, then initializes the full-corpus review. A pinned source and reviewScope feature inventory are required for run; see full-review.md. All reading/binding/auditing operations are local; they never refresh HIG. Options: --workspace for a custom local HIG corpus; --browser chromium|firefox|webkit for capture; --allow-remote only for a specifically authorized isolated remote test target. Default capture accepts loopback URLs. It uses a fresh browser context for each view and scenario, blocks cross-origin navigation, and does not run arbitrary application JavaScript from the plan. Do not test destructive behavior against live user data. Use disposable fixtures, a test account and seeded records. Capture and report files remain local and can contain private test data; do not commit them.
 
-Exit codes: 0 final scoped PASS or successful utility; 1 measured defect; 2 incomplete evidence or unresolved review (including automatic-only success); 3 invalid plan, input or execution error.
+Exit codes: 0 final OK or successful utility; 1 FAIL (including defects, missing evidence, incomplete review, invalid inputs, and execution errors). The audit and run commands return final FAIL until complete HIG review succeeds; automaticVerdict identifies the separate automatic-check stage.
 
 ### Browser setup
 
@@ -65,7 +65,7 @@ Use groups to specify relationships established by the actual design. Each membe
 
 Values come from the project contract or an applicable HIG recommendation; **8, 12, 16 or 24 is not a universal Apple rule for every gap**. The collector can also flag touching or unexpectedly inconsistent independent button groups for review when the intent was not declared. Segmented/joined controls, explicit overlays and intentional scrolling need their real semantic context.
 
-For views, optional minFontSize/minControlSize provide project thresholds on non-Apple platforms; requireContrast demands measurable contrast for all captured relevant text. prominentSelectors declares prominent actions, and alertSelectors identifies alerts not represented as alertdialog. allowHorizontalScroll is only for intentionally horizontal content. Exceptions require an exact rule ID, exact targets (selector/identifier or pair/group), and a specific reason. These are reported as exclusions, not verified passes. Do not use exceptions merely to silence defects.
+For views, optional minFontSize/minControlSize provide project thresholds on non-Apple platforms; requireContrast demands measurable contrast for all captured relevant text. prominentSelectors declares prominent actions, and alertSelectors identifies alerts not represented as alertdialog. allowHorizontalScroll is only for intentionally horizontal content. Exceptions require an exact rule ID, exact targets (selector/identifier or pair/group), and a specific reason. These are reported as diagnostic notes only: they never change a failed check to OK. Represent genuine design intent through the correct measurement and applicability contract before verification.
 
 ### Interaction scenarios
 
@@ -137,10 +137,9 @@ Native tooling integration is deliberately host-specific. This portable contract
 
 Built-in rule IDs and their sources are listed by rules; the source matcher checks relevant section markers and key phrases, not every nuance of HIG changes. A source binding that is missing or changed requires review. Project thresholds and derived geometric tolerances are distinguished from Apple recommendations. Web checks for contrast apply WCAG size conditions when measurable (not native pt). Complex compositing and gradients, text drawing in canvas, arbitrary icons and meaning, localization and unvisited screens require separate observation. A real browser test proves the fixture and that adapter, not every possible renderer.
 
-- PASS: a declared measured check succeeds.
-- FAIL: a concrete measured violation; address it or provide an applicable, explicitly justified exception.
-- REVIEW: suspicious measured condition that needs semantic/contextual inspection.
-- INCONCLUSIVE / NOT_TESTED: insufficient or missing evidence; never silently convert to PASS.
-- NOT_APPLICABLE: scoped exclusion with reason.
+- OK: the measured requirement has been established by the required evidence.
+- FAIL: any violation, missing measurement, uncertain intent, unexecuted check, missing source, invalid input, or incomplete verification. Every FAIL carries a reason; failureKind distinguishes missing evidence from an observed violation.
 
-The automatic report's internal verdict is limited to measured checks in the plan. Its finalVerdict and the audit CLI remain incomplete until full-audit. Review the full report.json including coverage, ruleCoverage, exceptions, and results; the CLI displays at most 40 findings. A scoped PASS doesn't claim that all HIG articles, visual surfaces, tasks, accessibility settings or platforms were tested. Use the screenshots and additional checks for the rest. The skill cannot claim actual human satisfaction from these tests.
+Only OK and FAIL are verdicts. Unscheduled automatic rule catalog entries are inventory metadata, not passed tests; the full corpus review still determines their applicability. Notes about intended exceptions never waive a failed check.
+
+The automaticVerdict is limited to measured and required automatic checks in the plan. The report verdict and finalVerdict are FAIL until full-audit succeeds. Review the full report.json including coverage, ruleCoverage, exceptions, and results; the CLI displays at most 40 findings. A scoped OK doesn't claim that all HIG articles, visual surfaces, tasks, accessibility settings or platforms were tested. Use the screenshots and additional checks for the rest. The skill cannot claim actual human satisfaction from these tests.

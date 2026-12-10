@@ -70,9 +70,9 @@ node scripts/verify.mjs full-audit /path/to/plan.json /path/to/evidence/evidence
 ```
 
 - `corpus` indexes every authored Markdown block, table row, list item and all media metadata, plus unresolved source links. It checks source-line accounting; it does not semantically translate every recommendation into a deterministic rule.
-- `run` captures actual screenshots and DOM trees at each view/checkpoint, runs the automatic checks, and initializes the review. It never reports final PASS by itself.
+- `run` captures actual screenshots and DOM trees at each view/checkpoint, runs the automatic checks, and initializes the review. It never reports final OK by itself.
 - `review-batch` returns pending source units and paths to the matching evidence. The agent must actually inspect both the screenshot and the structural tree, interpret the original guideline, and submit review decisions. Media bytes remain on-demand.
-- `full-audit` checks the exact snapshot, plan, evidence digest, source coverage, actual screenshot hashes, source partitions, DOM fact values, feature-state coverage and ordered interaction traces. Any pending or unresolved unit blocks a final PASS.
+- `full-audit` checks the exact snapshot, plan, evidence digest, source coverage, actual screenshot hashes, source partitions, DOM fact values, feature-state coverage and ordered interaction traces. Every unreviewed or unverified unit, missing evidence, unsupported exclusion, omitted feature, and detected defect is FAIL with an explicit reason. Only OK and FAIL are verification verdicts. No exemption or automatic-only result can produce final OK.
 - For a native or external inspector, capture actual runtime evidence with the same contract and use `review-init`. The web adapter uses the target project's Playwright installation; core verification and review commands are dependency-free.
 
 See [complete verification workflow](skills/human-interface-guidelines/references/full-review.md), [runtime adapter reference](skills/human-interface-guidelines/references/verification.md), and [example plan](skills/human-interface-guidelines/examples/verification-plan.json).

@@ -53,26 +53,27 @@ test('real Chromium renders and operates both clean and defective pages; screens
    for(const id of ['toggle','tab','press'])assert.ok(verifiedTrace(plan,prepared.evidence,id,frames),id);
    const result=await audit(plan,captured.path,{workspace});
    const report=result.report,failed=new Set(report.findings.filter(x=>x.status==='FAIL').map(x=>x.rule));
-   console.log(JSON.stringify({fixture:bad?'defective':'clean',verdict:report.verdict,failed:[...failed],counts:report.counts,coverage:report.coverage.filter(c=>c.status==='INCONCLUSIVE')}));
+   console.log(JSON.stringify({fixture:bad?'defective':'clean',verdict:report.verdict,automaticVerdict:report.automaticVerdict,failed:[...failed],counts:report.counts,coverage:report.coverage.filter(c=>c.status==='FAIL')}));
    if(bad){
      for(const id of ['UI-OVERLAP','UI-CLIP','UI-GAP','UI-ALIGN','UI-EQUAL-SIZE','UI-CONTRAST','UX-TOGGLE','UX-TAB-NAV','UX-PRESS'])assert.ok(failed.has(id),id);
      assert.equal(report.verdict,'FAIL');
    }else{
      assert.equal(report.counts.FAIL,0,JSON.stringify(report.findings));
-     for(const id of plan.requiredRules)assert.equal(report.ruleCoverage[id].status,'PASS',id);
+     for(const id of plan.requiredRules)assert.equal(report.ruleCoverage[id].status,'OK',id);
      if(workspace){
-       assert.equal(report.verdict,'PASS',JSON.stringify(report.coverage));
+       assert.equal(report.automaticVerdict,'OK',JSON.stringify(report.coverage));
+       assert.equal(report.verdict,'FAIL');assert.match(report.reason,/Full HIG review/);
        const reviewDir=join(out,'actual-full-review');
        const init=await reviewInit(plan,captured.path,reviewDir,{workspace});
        assert.ok(init.counts.documents>0);
        assert.ok(init.captures.every(c=>c.complete));
        const all=await fullAudit(plan,captured.path,reviewDir,{workspace,baseReport:report});
-       assert.equal(all.verdict,'INCONCLUSIVE');assert.equal(all.automaticVerdict,'PASS');assert.equal(all.counts.PENDING,init.counts.totalUnits);
-       console.log(JSON.stringify({realBrowserPairedCaptures:frames.size,fullCorpusGate:all.verdict,automaticVerdict:all.automaticVerdict,pendingUnits:all.counts.PENDING,corpus:all.corpus}));
+       assert.equal(all.verdict,'FAIL');assert.equal(all.automaticVerdict,'OK');assert.equal(all.counts.FAIL,init.counts.totalUnits);assert.equal(all.applicability.unreviewedUnits,init.counts.totalUnits);assert.ok(all.report.records.every(r=>r.status==='FAIL'&&r.reason));
+       console.log(JSON.stringify({realBrowserPairedCaptures:frames.size,fullCorpusGate:all.verdict,automaticVerdict:all.automaticVerdict,failedUnreviewedUnits:all.applicability.unreviewedUnits,corpus:all.corpus}));
      }
      await rm(join(out,'good',captured.evidence.views[0].screenshot.path));
      const missing=await audit(plan,captured.path,{workspace});
-     assert.equal(missing.verdict,'INCONCLUSIVE');
+     assert.equal(missing.verdict,'FAIL');assert.equal(missing.automaticVerdict,'FAIL');assert.match(missing.automaticReason,/Missing or invalid screenshot/);
    }
  }
 });

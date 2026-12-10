@@ -27,26 +27,37 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
    const source=sourceFor(id);
    const record={rule:id,category:rule.category,basis:rule.basis,applicability:plan.platform==='web'||!NATIVE.has(plan.platform)?'cross-platform-adaptation':'apple-platform',status,where,message,measured,expected,targets,source,...extra};
    results.push(record);
-   if(status!=='PASS'&&status!=='NOT_APPLICABLE')findings.push(record);
+   if(!['OK','FAIL'].includes(status))throw Error('Non-binary verification status: '+status);
+   if(status==='FAIL'){
+     record.reason=extra.reason||message||'Verification requirement was not established';
+     record.failureKind=extra.failureKind||'violation';
+     findings.push(record);
+   }
    return record;
  };
  function issue(v,p,id,status,message,measured,expected,targets=[],extra={}){
    const ex=(p.exceptions||[]).find(e=>e.rule===id&&targets.length&&equal([...e.targets].sort(),[...targets].sort()));
-   if(ex){exceptions.push({view:v.id,rule:id,targets,reason:ex.reason,originalStatus:status});return finding(id,'NOT_APPLICABLE',{view:v.id},'Scoped exception: '+ex.reason,measured,expected,targets,extra);}
+   // An exception is context for diagnosis, not an override of a failed check.
+   // A legitimate exception must be represented by the correct applicability
+   // and measurement contract before the test, not a waiver after failure.
+   if(ex&&status==='FAIL'){
+     exceptions.push({view:v.id,rule:id,targets,status:'FAIL',reason:'Exception request cannot waive a failed check: '+ex.reason});
+     extra={...extra,exceptionRequested:ex.reason};
+   }
    return finding(id,status,{view:v.id,screenshot:v.screenshot?.path},message,measured,expected,targets,extra);
  }
- const check=(v,p,id,ok,message,m,e,t=[],extra={})=>issue(v,p,id,ok===null?'INCONCLUSIVE':ok?'PASS':'FAIL',message,m,e,t,extra);
+ const check=(v,p,id,ok,message,m,e,t=[],extra={})=>issue(v,p,id,ok===true?'OK':'FAIL',message,m,e,t,ok==null?{...extra,failureKind:'missing-evidence',reason:'Required measurement or criterion is missing: '+message}:extra);
  for(const p of plan.views){
    const v=evidence.views.find(x=>x.id===p.id);
-   if(!v||v.error){coverage.push({scope:'view',id:p.id,status:'INCONCLUSIVE',reason:v?.error||'Missing runtime view'});continue;}
-   if(p.viewport&&(v.viewport.width!==p.viewport.width||v.viewport.height!==p.viewport.height))coverage.push({scope:'view',id:p.id,status:'INCONCLUSIVE',reason:'Captured viewport differs from plan'});
-   if(!v.screenshot?.verified)coverage.push({scope:'view',id:p.id,status:'INCONCLUSIVE',reason:'Missing or invalid screenshot evidence'});
-   if(!v.nodes.length||v.geometryComplete!==true)coverage.push({scope:'view',id:p.id,status:'INCONCLUSIVE',reason:'Rendered geometry capture incomplete'});
-   for(const limitation of v.limitations||[])coverage.push({scope:'surface',id:p.id,status:'INCONCLUSIVE',reason:limitation});
+   if(!v||v.error){coverage.push({scope:'view',id:p.id,status:'FAIL',reason:v?.error||'Missing runtime view'});continue;}
+   if(p.viewport&&(v.viewport.width!==p.viewport.width||v.viewport.height!==p.viewport.height))coverage.push({scope:'view',id:p.id,status:'FAIL',reason:'Captured viewport differs from plan'});
+   if(!v.screenshot?.verified)coverage.push({scope:'view',id:p.id,status:'FAIL',reason:'Missing or invalid screenshot evidence'});
+   if(!v.nodes.length||v.geometryComplete!==true)coverage.push({scope:'view',id:p.id,status:'FAIL',reason:'Rendered geometry capture incomplete'});
+   for(const limitation of v.limitations||[])coverage.push({scope:'surface',id:p.id,status:'FAIL',reason:limitation});
    const byId=new Map(v.nodes.map(n=>[n.id,n]));
    const nodes=v.nodes.filter(n=>n.visible!==false&&n.rect.width>0&&n.rect.height>0&&n.onScreen!==false);
    const native=NATIVE.has(plan.platform),pt=v.unit==='pt';
-   if(native&&!pt)coverage.push({scope:'units',id:p.id,status:'INCONCLUSIVE',reason:'Apple point thresholds require measured logical pt, not screen pixels'});
+   if(native&&!pt)coverage.push({scope:'units',id:p.id,status:'FAIL',reason:'Apple point thresholds require measured logical pt, not screen pixels'});
    const relevant=n=>['control','text','image'].includes(n.kind)&&n.decorative!==true;
    const controls=nodes.filter(n=>n.kind==='control');
    const texts=nodes.filter(n=>n.kind==='text'||(n.kind==='control'&&n.hasText));
@@ -65,11 +76,11 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
        if(overlap)issue(v,p,'UI-OVERLAP','FAIL','Independent text/control regions intersect',overlap,{maxIntersection:0,unit:v.unit},[target(a),target(b)]);
      }
    }
-   if(pairs&&!results.some(x=>x.rule==='UI-OVERLAP'&&x.where.view===v.id&&x.status==='FAIL'))finding('UI-OVERLAP','PASS',{view:v.id},'No intersection among measured independent text/control pairs',{pairs},{maxIntersection:0});
+   if(pairs&&!results.some(x=>x.rule==='UI-OVERLAP'&&x.where.view===v.id&&x.status==='FAIL'))finding('UI-OVERLAP','OK',{view:v.id},'No intersection among measured independent text/control pairs',{pairs},{maxIntersection:0});
    for(const n of nodes.filter(relevant)){
      const t=[target(n)];
      if(n.kind==='text'||n.kind==='control'){
-       if(n.clipped===true&&n.truncation==='ellipsis')issue(v,p,'UI-CLIP','REVIEW','Text is truncated; establish that full content remains available',n.clipEvidence||true,'Intentional truncation with accessible full content',t);
+       if(n.clipped===true&&n.truncation==='ellipsis')issue(v,p,'UI-CLIP','FAIL','Text is truncated; full content availability has not been verified',n.clipEvidence||true,'Intentional truncation with accessible full content',t,{failureKind:'missing-evidence'});
        else check(v,p,'UI-CLIP',bool(n.clipped)?!n.clipped:null,'Text or control clipped by a non-scroll clip region',n.clipEvidence||n.clipped,false,t);
      }
      if(n.kind==='control'&&n.enabled!==false){
@@ -83,7 +94,7 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
      if(n.safeAreaRequired===true)check(v,p,'UI-SAFE-AREA',rectValid(v.safeArea)?!outside(n.rect,v.safeArea):null,'Content intersects measured unsafe region',n.rect,v.safeArea??'Measured safe area required',t);
    }
    if(finite(v.horizontalOverflow))check(v,p,'UI-OVERFLOW',p.allowHorizontalScroll===true||v.horizontalOverflow<=TOL,'Root horizontal overflow',v.horizontalOverflow,{max:TOL,unit:v.unit},['viewport']);
-   else coverage.push({scope:'geometry',id:v.id,status:'INCONCLUSIVE',reason:'Root overflow not measured; native adapters may use explicit safe-area/containment observations'});
+   else coverage.push({scope:'geometry',id:v.id,status:'FAIL',reason:'Root overflow not measured; native adapters may use explicit safe-area/containment observations'});
    for(const n of texts){
      const t=[target(n)],font=n.font||{};
      const min=native?(pt?sources.limits?.font:undefined):p.minFontSize;
@@ -109,7 +120,7 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
      const observed=v.groups.find(x=>x.id===g.id);
      const members=observed?.members?.map(id=>byId.get(id));
      const t=[g.id];
-     if(!members||new Set(observed.members).size!==g.members.length||members.length!==g.members.length||members.some(n=>!n||n.visible===false||n.onScreen===false)){coverage.push({scope:'group',id:v.id+'/'+g.id,status:'INCONCLUSIVE',reason:'Not all declared elements were captured and visible'});continue;}
+     if(!members||new Set(observed.members).size!==g.members.length||members.length!==g.members.length||members.some(n=>!n||n.visible===false||n.onScreen===false)){coverage.push({scope:'group',id:v.id+'/'+g.id,status:'FAIL',reason:'Not all declared elements were captured and visible'});continue;}
      const r=members.map(n=>n.rect),axis=g.axis,pos=axis==='x'?'x':'y',sz=axis==='x'?'width':'height',tol=g.tolerance??TOL;
      const sorted=[...r].sort((a,b)=>a[pos]-b[pos]);
      const gaps=sorted.slice(1).map((x,i)=>x[pos]-(sorted[i][pos]+sorted[i][sz]));
@@ -138,7 +149,7 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
      const axis=g.axis,pos=axis==='x'?'x':'y',sz=axis==='x'?'width':'height',rs=ms.map(n=>n.rect).sort((a,b)=>a[pos]-b[pos]);
      const gaps=rs.slice(1).map((r,i)=>r[pos]-rs[i][pos]-rs[i][sz]);
      if(gaps.some(x=>x>=-TOL&&x<=TOL)||gaps.length>1&&spread(gaps)>TOL&&g.uniformExpected===true)
-       issue(v,p,'UI-GAP','REVIEW','Independent control group has touching or inconsistent spacing; confirm intent and specify its layout contract',{gaps,unit:v.unit},'Project spacing or intentional joined group',ms.map(target));
+       issue(v,p,'UI-GAP','FAIL','Independent controls touch or have inconsistent spacing without an established layout contract',{gaps,unit:v.unit},'Project spacing or intentional joined group',ms.map(target),{failureKind:'unverified-intent'});
    }
    if(Array.isArray(p.prominentSelectors)){
      const matched=v.prominentCount;
@@ -146,15 +157,15 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
    }
    for(const a of v.alerts||[])check(v,p,'UX-ALERT-BUTTONS',finite(a.buttons)?a.buttons<=3:null,'Alert action button count',a.buttons??null,{max:3},[a.selector||a.id]);
    // Require declared review scope for view states; no screenshot-only clean bill.
-   if(v.geometryComplete===true&&v.screenshot?.verified&&!coverage.some(c=>c.id===p.id&&c.status==='INCONCLUSIVE'))coverage.push({scope:'view',id:p.id,status:'OBSERVED',nodes:nodes.length,unit:v.unit});
+   if(v.geometryComplete===true&&v.screenshot?.verified&&!coverage.some(c=>c.id===p.id&&c.status==='FAIL'))coverage.push({scope:'view',id:p.id,status:'OK',nodes:nodes.length,unit:v.unit});
  }
  // Behavioral rules operate on ordered runtime checkpoints, not the model's pass/fail labels.
  for(const s of plan.scenarios||[]){
    const e=evidence.scenarios.find(x=>x.id===s.id);
    const where={scenario:s.id,view:s.view};
-   if(!e||e.error){finding(s.rule,'INCONCLUSIVE',where,e?.error||'Missing runtime scenario',null,'Executed actions and checkpoints');continue;}
+   if(!e||e.error){finding(s.rule,'FAIL',where,e?.error||'Missing runtime scenario',null,'Executed actions and checkpoints',[],{failureKind:'missing-evidence'});continue;}
    if(!Array.isArray(e.events)||e.events.length!==s.steps.length||e.events.some((event,i)=>event.index!==i||event.ok!==true||event.action!==(s.steps[i].observe?'observe':s.steps[i].action)||(!s.steps[i].observe&&event.selector!==(s.steps[i].selector??null)))){
-     finding(s.rule,'INCONCLUSIVE',where,'Action trace does not match plan or an action failed',e.events,'Successful execution of planned steps');continue;
+     finding(s.rule,'FAIL',where,'Action trace does not match plan or an action failed',e.events,'Successful execution of planned steps',[],{failureKind:'action-failed'});continue;
    }
    const phase=new Map();let traceValid=true;
    for(let i=0;i<s.steps.length;i++){
@@ -163,7 +174,7 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
      if(!c||c.index!==i||!c.screenshot?.verified||Object.keys(step.probes).some(k=>!own(c.values,k)||c.probeErrors?.[k]))traceValid=false;
      else phase.set(step.observe,c);
    }
-   if(!traceValid){finding(s.rule,'INCONCLUSIVE',where,'Checkpoint probes or screenshot evidence missing',null,'All planned checkpoints');continue;}
+   if(!traceValid){finding(s.rule,'FAIL',where,'Checkpoint probes or screenshot evidence missing',null,'All planned checkpoints',[],{failureKind:'missing-evidence'});continue;}
    const val=(p,k)=>phase.get(p)?.values?.[k];
    const phases=(...names)=>names.every((x,i)=>phase.has(x)&&(!i||phase.get(x).index>phase.get(names[i-1]).index&&e.events.slice(phase.get(names[i-1]).index+1,phase.get(x).index).some(ev=>['click','fill','press','down','up','scroll',...(['UX-PROGRESS','UX-PROGRESS-VALUE'].includes(s.rule)?['waitVisible','waitHidden']:[])].includes(ev.action))));
    let pass=null,message=ruleFor(s.rule).title;
@@ -227,22 +238,31 @@ export function evaluate(plan,evidence,sources={bindings:{},extensions:[],limits
      }
    }
    const actualValues=Object.fromEntries([...phase].map(([k,c])=>[k,c.values]));
-   finding(s.rule,pass===null?'INCONCLUSIVE':pass?'PASS':'FAIL',where,message,actualValues,{scenario:s.id,rule:s.rule,expectedDestination:s.expectedDestination,expectedReason:s.expectedReason},[],{checkpoints:[...phase].map(([name,c])=>({name,screenshot:c.screenshot.path,index:c.index})),actions:e.events.filter(x=>x.action!=='observe')});
+   finding(s.rule,pass===true?'OK':'FAIL',where,message,actualValues,{scenario:s.id,rule:s.rule,expectedDestination:s.expectedDestination,expectedReason:s.expectedReason},[],{checkpoints:[...phase].map(([name,c])=>({name,screenshot:c.screenshot.path,index:c.index})),actions:e.events.filter(x=>x.action!=='observe'),...(pass===null?{failureKind:'missing-evidence',reason:'Required checkpoint names, action order, or typed probe values do not establish this behavior: '+message}:pass===false?{failureKind:'violation',reason:'Observed action outcomes violate the requirement: '+message}:{})});
  }
  // Sources are independently bound to the synchronized snapshot. A measured
  // defect is still a defect if a source cannot be checked; never certify HIG.
  const used=new Set(results.map(r=>r.rule));
  for(const id of used){
    const src=sourceFor(id);
-   if(!['matched','reviewed-by-plan'].includes(src.state))coverage.push({scope:'source',id,status:'INCONCLUSIVE',reason:'Current local HIG section not matched: '+src.state,url:src.url});
+   if(!['matched','reviewed-by-plan'].includes(src.state))coverage.push({scope:'source',id,status:'FAIL',reason:'Current local HIG section not matched: '+src.state,url:src.url});
  }
- if(plan.higSnapshotId&&plan.higSnapshotId!==sources.snapshotId)coverage.push({scope:'source',id:'snapshot',status:'INCONCLUSIVE',reason:'HIG snapshot changed since the plan was pinned; review changed guidance before judging'});
+ if(plan.higSnapshotId&&plan.higSnapshotId!==sources.snapshotId)coverage.push({scope:'source',id:'snapshot',status:'FAIL',reason:'HIG snapshot changed since the plan was pinned; review changed guidance before judging'});
  const required=new Set(plan.requiredRules||[]);
- for(const id of required)if(!results.some(r=>r.rule===id&&r.status!=='NOT_APPLICABLE'))coverage.push({scope:'rule',id,status:'INCONCLUSIVE',reason:'Required rule has no applicable evidence'});
- if(!(plan.scenarios||[]).length)coverage.push({scope:'UX',id:'behavior',status:'INCONCLUSIVE',reason:'No interaction scenarios planned/executed'});
- const counts={PASS:0,FAIL:0,REVIEW:0,INCONCLUSIVE:0,NOT_APPLICABLE:0};
+ for(const id of required)if(!results.some(r=>r.rule===id))coverage.push({scope:'rule',id,status:'FAIL',reason:'Required automatic rule has no executed check'});
+ if(!(plan.scenarios||[]).length)coverage.push({scope:'UX',id:'behavior',status:'FAIL',reason:'No interaction scenarios planned/executed'});
+ const counts={OK:0,FAIL:0};
  for(const r of results)counts[r.status]++;
- const verdict=counts.FAIL?'FAIL':counts.REVIEW||counts.INCONCLUSIVE||coverage.some(c=>c.status==='INCONCLUSIVE')||!counts.PASS?'INCONCLUSIVE':'PASS';
- const ruleCoverage=Object.fromEntries([...RULES.map(r=>r.id),...extensions.keys()].map(id=>[id,{checks:results.filter(r=>r.rule===id).length,status:results.some(r=>r.rule===id&&r.status==='FAIL')?'FAIL':results.some(r=>r.rule===id&&['REVIEW','INCONCLUSIVE'].includes(r.status))?'INCONCLUSIVE':results.some(r=>r.rule===id&&r.status==='PASS')?'PASS':'NOT_TESTED'}]));
- return {version:1,verdict,scope:plan.scope,scopeLimit:'Only the declared views, scenarios and observed checks. Not full HIG compliance or an aesthetic/usability score.',platform:plan.platform,planHash:hash(plan),higSnapshot:{id:sources.snapshotId??null,syncedAt:sources.syncedAt??null},counts,coverage,ruleCoverage,findings,exceptions,results};
+ const coverageFailures=coverage.filter(c=>c.status==='FAIL');
+ if(!counts.OK&&!counts.FAIL){const empty={scope:'automatic',id:'checks',status:'FAIL',reason:'No automatic verification checks were executed'};coverage.push(empty);coverageFailures.push(empty);}
+ const verdict=counts.FAIL||coverageFailures.length?'FAIL':'OK';
+ const ruleCoverage=Object.fromEntries([...RULES.map(r=>r.id),...extensions.keys()].map(id=>{
+   const measured=results.filter(r=>r.rule===id);
+   const missing=coverageFailures.find(c=>c.scope==='rule'&&c.id===id);
+   if(!measured.length&&!missing)return [id,{checks:0,scheduled:false,reason:'No automatic check executed for this rule; the complete source review must establish applicability and evidence'}];
+   const failures=measured.filter(r=>r.status==='FAIL');
+   return [id,{checks:measured.length,scheduled:true,status:missing||failures.length?'FAIL':'OK',...(missing||failures.length?{reason:missing?.reason||failures.map(r=>r.reason).join('; ')}:{})}];
+ }));
+ const reasons=[...findings.map(r=>({rule:r.rule,where:r.where,reason:r.reason,failureKind:r.failureKind})),...coverageFailures.map(c=>({scope:c.scope,id:c.id,reason:c.reason,failureKind:'coverage'}))];
+ return {version:2,verdict,reason:verdict==='FAIL'?reasons.length+' automatic check or coverage failure(s): '+reasons[0].reason:'All executed and required automatic checks succeeded; complete HIG review is still required',reasons,scope:plan.scope,scopeLimit:'Automatic checks only, not a final HIG verdict.',platform:plan.platform,planHash:hash(plan),higSnapshot:{id:sources.snapshotId??null,syncedAt:sources.syncedAt??null},counts,coverage,coverageFailureCount:coverageFailures.length,ruleCoverage,findings,exceptions,results};
 }

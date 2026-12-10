@@ -27,7 +27,7 @@ Create a plan with the normal verification fields plus:
 }
 ```
 
-Inventory actual features, states and user tasks before reviewing. Every view and scenario belongs to at least one present feature. Present features require views; absent/outside-scope features require explicit reasons. Add absent-feature groups after examining HIG applicability but before freezing the plan. A limited review must say which features are out of scope. Do not claim full-product verification from a partial feature inventory. Do not exclude a guideline merely because the software is web rather than Apple-native; distinguish transferable design principles from platform-specific implementations.
+Inventory actual features, states and user tasks before reviewing. Every view and scenario belongs to at least one present feature. Present features require views. Absent features require explicit reasons and paired evidence establishing absence during applicability review. Outside-scope features force a final FAIL. Add absent-feature groups after examining HIG applicability but before freezing the plan. A limited review must say which features are out of scope. Do not claim full-product verification from a partial feature inventory. Do not exclude a guideline merely because the software is web rather than Apple-native; distinguish transferable design principles from platform-specific implementations.
 
 ## 2. Capture paired evidence
 
@@ -35,7 +35,7 @@ Inventory actual features, states and user tasks before reviewing. Every view an
 node scripts/verify.mjs run /path/to/plan.json /path/to/evidence
 ```
 
-This produces evidence.json, actual screenshots, automatic-report.json, and full-review/index.json. Automatic checks may PASS while the final result is INCONCLUSIVE. This is intentional.
+This produces evidence.json, actual screenshots, automatic-report.json, and full-review/index.json. Automatic checks may return OK while the final result is FAIL: the complete source review has not been established.
 
 The Playwright adapter captures rendered geometry plus the logical DOM tree (including hidden/inactive nodes, direct text, semantic attributes, computed layout/typography, control state, focus, parent relationships, scrolling, open shadow roots, and an accessibility snapshot when available). It samples DOM before and after the screenshot to detect an unstable state. Every planned interaction checkpoint includes its own screenshot and DOM tree, not just a boolean result.
 
@@ -73,12 +73,13 @@ A source decision has one of these dispositions:
 | --- | --- |
 | APPLICABLE | Interpret each independent instruction as its own requirement, with paired observations and applicable feature IDs |
 | NON_GUIDANCE | Explain why the text is structural, descriptive, decorative or reference-only; do not relabel a recommendation as description |
-| NOT_APPLICABLE | Explain the actual platform restriction or explicitly declared absent/out-of-scope feature |
-| INCONCLUSIVE | Explain unread, ambiguous, unavailable or unverified guidance/evidence |
+| NOT_APPLICABLE | Prove the actual platform restriction from an exact original qualifier or prove a genuinely absent feature with paired runtime evidence |
+
+These dispositions classify applicability, not verification results. Each unit and requirement receives only OK or FAIL. A reviewer can submit a failed review directly as {"unitId":"actual-source-unit-id","status":"FAIL","reason":"specific failure reason"} without inventing an applicability classification. An unavailable source or omitted feature always fails.
 
 For a multi-part text block, use parts with exact sourceText substrings in original order. The verifier requires all non-whitespace source characters to be covered, including descriptive and inapplicable clauses. A single whole-block decision may contain multiple independent applicable requirements; do not collapse distinct instructions into a generic approval. Each applicable source instruction must be represented. The software validates structural coverage and actual evidence references; semantic completeness of the interpretation remains the reviewer's responsibility.
 
-Whole-unit non-applicable/non-guidance decisions may be grouped using explicit unitIds from the same topic and a shared specific reason. Wildcards, implicit ignored topics and duplicate decisions are not accepted.
+Whole-unit non-applicable/non-guidance decisions may be grouped using explicit unitIds from the same topic and a shared specific reason. Each substantive text unit still requires its own exact source excerpt (basis.sourceTextByUnit maps IDs to exact excerpts). Wildcards, implicit ignored topics and duplicate decisions are not accepted.
 
 ### Non-guidance and applicability examples
 
@@ -91,18 +92,29 @@ Whole-unit non-applicable/non-guidance decisions may be grouped using explicit u
 }
 ```
 
-Other non-guidance basis kinds: descriptive, decorative, reference-only. Do not classify an informative body illustration as decorative without inspecting the original.
+Other non-guidance basis kinds: descriptive, decorative, reference-only. Structural classification is limited to headings, separators and table separator rows. Substantive text needs basis.sourceText (an exact original excerpt, with a specific explanation of why it is not a requirement). Source media needs actual inspection unless it is a metadata-only reference. Do not classify an informative body illustration as decorative without inspecting the original.
 
 ```json
 {
   "unitIds": ["actual-unit-id-1", "actual-unit-id-2"],
   "disposition": "NOT_APPLICABLE",
   "reason": "The source is specifically about an absent spatial feature.",
-  "basis": {"kind":"feature-absent","featureIds":["spatial"]}
+  "basis": {
+    "kind":"feature-absent",
+    "featureIds":["spatial"],
+    "sourceTextByUnit":{"actual-unit-id-1":"exact original clause","actual-unit-id-2":"exact original clause"},
+    "observations":[
+      {
+        "captureId":"view:settings-desktop",
+        "visual":{"inspected":true,"screenshotSha256":"actual digest","region":"full","observation":"Specific actual visual observation establishing absence","status":"OK"},
+        "dom":{"inspected":true,"treeSha256":"actual digest","observation":"Specific actual tree observation establishing absence","status":"OK","facts":[{"nodeId":"actual-node-id","path":"tag","value":"main"}],"absenceChecks":[{"path":"role","value":"actual relevant role to test for absence"}]}
+      }
+    ]
+  }
 }
 ```
 
-For platform restrictions use basis: {kind:"platform",platforms:["visionos"]} only if the actual target differs. For a deliberately limited review use kind:"outside-scope" and declared outside-scope feature IDs. These exclusions are explicit reviewer assessments, not automatic evidence of feature absence.
+For platform restrictions use basis: {kind:"platform",platforms:["visionos"],sourceText:"exact original qualifier naming visionOS"} only if the actual target differs. A platform name asserted by a reviewer without a matching source excerpt is not proof. For absent features, include paired observations for every planned view, with actual DOM facts and absenceChecks that test specific semantic node properties against the complete tree. The example is schematic; use actual values, captures and meaningful predicates. An observed match fails the absence check. A missing view or evidence fails the review. Outside-scope is not a permitted successful exclusion. These checks establish evidence binding; the reviewer remains responsible for whether the source condition and absent-node predicates genuinely establish applicability.
 
 ### Applicable requirement example
 
@@ -126,13 +138,13 @@ Use real values from index.json, the source batch, the inspected screenshot and 
             "screenshotSha256": "actual screenshot digest",
             "region": {"x":20,"y":50,"width":400,"height":100},
             "observation": "Specific observation from the actual image, including the visible separation or defect.",
-            "status": "PASS"
+            "status": "OK"
           },
           "dom": {
             "inspected": true,
             "treeSha256": "actual DOM tree digest",
             "observation": "Describe the actual relationship and measured layout values.",
-            "status": "PASS",
+            "status": "OK",
             "facts": [
               {"nodeId":"actual-dom-node-id","path":"style.columnGap","value":"16px"}
             ]
@@ -144,11 +156,11 @@ Use real values from index.json, the source batch, the inspected screenshot and 
 }
 ```
 
-Example values are illustrative only. Include observations for every relevant view assigned to the requirement's feature IDs. The DOM facts must exactly match the actual node properties (e.g. parentId, rect.x, style.paddingLeft, attributes.aria-expanded, state.checked). Use multiple nodes to establish a relationship. The visual region is in screenshot pixel coordinates, not necessarily CSS points; "full" is allowed when the entire screenshot is relevant. Each modality has its own PASS/FAIL/INCONCLUSIVE judgment. A failing modality cannot be overridden by a passing one. Missing, incorrect, or unstable evidence prevents a pass. Do not fill in hypothetical observations or set inspected to true when no actual image/tree inspection occurred.
+Example values are illustrative only. Include observations for every relevant view assigned to the requirement's feature IDs. The DOM facts must exactly match the actual node properties (e.g. parentId, rect.x, style.paddingLeft, attributes.aria-expanded, state.checked). Use multiple nodes to establish a relationship. The visual region is in screenshot pixel coordinates, not necessarily CSS points; "full" is allowed when the entire screenshot is relevant. Each modality has its own binary OK/FAIL judgment. A failed modality must describe the actual failure in its observation. A failing modality cannot be overridden by a passing one. Missing, incorrect, or unstable evidence prevents a pass. Do not fill in hypothetical observations or set inspected to true when no actual image/tree inspection occurred.
 
-For mode:"behavior", also provide scenarioIds referring to actual planned scenarios and include paired observations at every checkpoint of those scenarios. Read actual actions and observed state changes. Do not use a screenshot of a button to establish that clicking it works. For relevant guidelines not represented by built-in patterns, use additionalRules and real checkpoint assertions in the plan. A requirement needing system/implementation evidence beyond the supplied view tree and interactions can be recorded as mode:"external" with reason; it remains INCONCLUSIVE until a suitable verification adapter/check is supplied.
+For mode:"behavior", also provide scenarioIds referring to actual planned scenarios and include paired observations at every checkpoint of those scenarios. Read actual actions and observed state changes. Do not use a screenshot of a button to establish that clicking it works. For relevant guidelines not represented by built-in patterns, use additionalRules and real checkpoint assertions in the plan. A requirement needing system/implementation evidence beyond the supplied view tree and interactions can be recorded as mode:"external" with reason; it remains FAIL until a suitable verification adapter/check is supplied.
 
-For a source-media unit that is applicable, or an informative body media unit classified as non-guidance, include sourceMedia: {inspected:true,url:"actual indexed asset URL",observation:"what the original visual demonstrates"}. Use hig.mjs media get only for the assets needed and actually inspect the original image/video. Metadata or a video poster alone cannot establish a visual comparison. Source-media URL binding checks that the referenced asset is indexed; it cannot prove that the reviewer really viewed it. Unavailable source links receive explicit NOT_APPLICABLE with a valid scope basis or INCONCLUSIVE, never invented contents.
+For a source-media unit that is applicable, or an informative body media unit classified as non-guidance, include sourceMedia: {inspected:true,url:"actual indexed asset URL",observation:"what the original visual demonstrates"}. Use hig.mjs media get only for the assets needed and actually inspect the original image/video. Metadata or a video poster alone cannot establish a visual comparison. Source-media URL binding checks that the referenced asset is indexed; it cannot prove that the reviewer really viewed it. Unavailable source links always return FAIL with the unavailable source reason. Do not invent their contents or guess that they are inapplicable.
 
 ## 4. Final gate and fixes
 
@@ -158,9 +170,8 @@ node scripts/verify.mjs full-audit plan.json evidence/evidence.json evidence/ful
 
 The final audit reconstructs the complete corpus from the pinned local source, validates the raw evidence file digest and actual screenshot files, rechecks all dispositions, verifies DOM facts against actual nodes, validates the declared views and complete interaction traces, and combines the result with the automatic checks. It returns full-report.json with all units and findings; the command output is only a summary.
 
-- FAIL: at least one measured or reviewed defect.
-- INCONCLUSIVE: pending units, missing or invalid observations, incomplete applicable requirements, unknown source, missing state/trace, unresolved automatic checks, or no applicable verified requirements.
-- PASS: the declared scope has complete source dispositions, actual paired evidence for applicable checks, successful automatic checks and no unresolved defects. It is not Apple certification or an independent proof of every agent judgment.
+- FAIL: any measured or reviewed violation, unreviewed source, missing or invalid observation, unverified requirement, unknown/unavailable source, unexecuted state/trace, failed automatic check, unsupported exclusion, omitted feature, or missing applicable verification. Every FAIL includes a concrete reason and failureKind. The report preserves all reasons; missing evidence does not masquerade as an observed product defect.
+- OK: all source units are resolved, non-applicability is supported, every present feature and planned behavior scenario has actual successful applicable verification, all required paired captures and automatic checks succeed, and no failed unit or coverage gate remains. Exclusions alone can never produce OK. This is not Apple certification or an independent proof of every agent judgment.
 
 When implementing repairs, use the same frozen plan and capture fresh screenshots/DOM and actions into a new evidence directory. Start a new full review bound to that evidence. Revisit decisions whose evidence or conditions changed; do not reuse old evidence hashes or weaken the plan. Report all remaining blockers. Keep local screenshots, DOM and original Apple text out of public repositories, and use disposable test data.
 

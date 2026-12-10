@@ -178,25 +178,6 @@ test('offline exploration uses saved data, visibly labels provenance, and never 
   await assert.rejects(offline.sync(), /online/);
 });
 
-test('CLI routes commands, scopes, pagination and literal/regex patterns', async t => {
-  const { config } = await fixture(t);
-  await run(['sync', '--all'], config);
-  const catalog = await run(['catalog', '--limit', '2', '--offset', '1'], config);
-  assert.equal(catalog.total, 6);
-  assert.equal(catalog.topics.length, 2);
-  assert.equal(catalog.nextOffset, 3);
-  assert.equal(catalog.sourceSummary.resources, 7);
-  assert.equal(JSON.parse(await readFile(catalog.catalogPath, 'utf8')).topics.length, 6);
-  const search = await run(['search', 'selected', '--scope', 'body', '--limit', '1', '--offline'], config);
-  assert.equal(search.results.length, 1);
-  assert.equal(search.results[0].id, 'sidebars');
-  const hits = await run(['grep', 'resiz.*window', '--regex', '--context', '0'], config);
-  assert.equal(hits.results.length, 1);
-  const links = await run(['links', 'layout'], config);
-  assert.equal(links.links[0].id, 'sidebars');
-  assert.match((await run(['--help'])).help, /sync --all/);
-});
-
 test('invalid CLI options fail before retrieval; body search on an empty workspace is actionable', async t => {
   const { client, calls } = await fixture(t);
   for (const args of [

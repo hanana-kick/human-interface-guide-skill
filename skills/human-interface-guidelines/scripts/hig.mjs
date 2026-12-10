@@ -1,46 +1,35 @@
 import { pathToFileURL } from 'node:url';
-import { join } from 'node:path';
-import { createClient, sourceSummary } from './lib/client.mjs';
+import { createClient } from './lib/client.mjs';
+import { createSnapshotClient } from './lib/snapshot.mjs';
 
-const HELP = `Apple HIG live document exploration (Node.js 20+)
+const HELP = `Apple HIG local snapshot exploration (Node.js 26+)
 
-Usage: node scripts/hig.mjs <command> [arguments] [options]
+  sync [--if-stale] [--refresh]  Synchronize text and metadata (24h freshness gate optional)
+  status                         Inspect snapshot age and next sync time
+  catalog                        Browse saved topic tree
+  list [topic]                   Read saved direct children
+  search <keywords>              Search all saved text (BM25)
+  search <keywords> --scope catalog  Search titles and abstracts
+  get <topic-or-url> [...]        Read saved Markdown and original section links
+  links <topic-or-url>            Related HIG links
+  grep <pattern>                 Search saved lines (optional --regex)
+  media <topic[#anchor]>          List asset metadata (optional --all)
+  media get <topic> <asset-id>    Fetch one image/video (optional --variant light|dark|URL)
 
-  catalog                         Discover the official topic tree (50 topics/page)
-  list [topic]                    Read direct children of a collection
-  search <keywords>               Rank catalog titles/abstracts with BM25
-  search <keywords> --scope body  Rank downloaded document text with BM25
-  get <topic-or-url> [...]         Read and save complete official Markdown
-  links <topic-or-url>             Read HIG references in a document
-  grep <pattern>                  Find evidence lines in downloaded documents
-  sync [topic-or-url ...]          Revalidate catalog and selected/saved documents
-  sync --all                      Download/revalidate all topic-tree articles
-
-Options:
-  --workspace <path>  Document workspace (HIG_WORKSPACE or a user-specific temp directory)
-  --offline           Explicitly read saved data without claiming it is current
-  --refresh           Unconditional download instead of HTTP conditional requests
-  --limit <n>         Page size for catalog/search/grep (defaults: 50/20/50)
-  --offset <n>        Result offset for catalog/search/grep (default: 0)
-  --context <n>       grep excerpt lines on each side (default: 2)
-  --regex             Interpret grep pattern as a JavaScript regular expression
-  --case-sensitive    Match grep pattern with case sensitivity
-  --help              Show this help
-
-Online commands revalidate their sources. Body search/grep cover downloaded
-documents only; use sync --all to broaden coverage. Search is lexical; the agent
-translates and expands concepts, explores categories, and follows references.
+Options: --workspace <path>, --limit <n>, --offset <n>, --context <n>,
+--regex, --case-sensitive, --scope catalog|body, --variant <trait-or-url>.
+Only sync and media get use the network. All other commands read a committed
+local snapshot. Run sync --if-stale once at task start, not per search.
 JSON stdout; exit 0 success, 1 fatal/usage error, 2 partial retrieval failure.
 `;
 
-const BOOLEAN = new Set(['offline', 'refresh', 'all', 'regex', 'case-sensitive', 'help']);
-const VALUES = new Set(['workspace', 'scope', 'limit', 'offset', 'context']);
-const COMMON = ['workspace', 'offline', 'refresh', 'help'];
+const BOOLEAN = new Set(['refresh','all','if-stale','regex','case-sensitive','help']);
+const VALUES = new Set(['workspace','scope','limit','offset','context','variant']);
+const COMMON = ['workspace','help'];
 const ALLOWED = {
-  catalog: [...COMMON, 'limit', 'offset'], list: COMMON, get: COMMON, links: COMMON,
-  search: [...COMMON, 'scope', 'limit', 'offset'],
-  grep: [...COMMON, 'regex', 'case-sensitive', 'context', 'limit', 'offset'],
-  sync: [...COMMON, 'all'],
+  catalog:[...COMMON,'limit','offset'], list:COMMON, get:COMMON, links:COMMON, status:COMMON,
+  search:[...COMMON,'scope','limit','offset'], grep:[...COMMON,'regex','case-sensitive','context','limit','offset'],
+  sync:[...COMMON,'all','if-stale','refresh'], media:[...COMMON,'all','variant','refresh'],
 };
 
 function parseArgs(argv) {
@@ -79,53 +68,40 @@ function parseArgs(argv) {
       if (!Number.isSafeInteger(options[key]) || options[key] < min || options[key] > max) throw new Error(`--${key} must be between ${min} and ${max}`);
     }
   }
-  if (command === 'catalog' && args.length || command === 'list' && args.length > 1 || command === 'links' && args.length !== 1) throw new Error(`Invalid arguments for ${command}. Use --help`);
-  if (['get', 'search', 'grep'].includes(command) && !args.length) throw new Error(`${command} requires an argument`);
-  if (options.offline && options.refresh) throw new Error('--offline and --refresh cannot be combined');
-  if (command === 'sync' && options.offline) throw new Error('sync requires online access');
-  if (command === 'sync' && options.all && args.length) throw new Error('Use sync --all or explicit topics, not both');
-  if (options.scope && !['catalog', 'body'].includes(options.scope)) throw new Error('--scope must be catalog or body');
+  if (['catalog','status','sync'].includes(command) && args.length || command === 'list' && args.length > 1 || command === 'links' && args.length !== 1) throw new Error(`Invalid arguments for ${command}. Use --help`);
+  if (['get','search','grep'].includes(command) && !args.length) throw new Error(`${command} requires an argument`);
+  if (command === 'media') {
+    if (!args.length || (args[0] === 'get' ? args.length !== 3 : args.length !== 1)) throw new Error('Use media <topic> or media get <topic> <asset-id>');
+    if (args[0] !== 'get' && (options.variant || options.refresh)) throw new Error('--variant and --refresh require media get');
+    if (args[0] === 'get' && options.all) throw new Error('Select a single asset for media get');
+  }
+  if (options.scope && !['catalog','body'].includes(options.scope)) throw new Error('--scope must be catalog or body');
   return { command, args, options };
 }
 
-export async function run(argv, clientOptions = {}) {
-  const parsed = parseArgs(argv);
-  if (parsed.help) return parsed;
-  const { command, args, options } = parsed;
-  const client = createClient({
-    ...clientOptions,
-    ...(options.workspace ? { workspace: options.workspace } : {}),
-    offline: options.offline ?? clientOptions.offline ?? false,
-    refresh: options.refresh ?? clientOptions.refresh ?? false,
-  });
-  switch (command) {
-    case 'catalog': {
-      const catalog = await client.catalog();
-      const limit = options.limit ?? 50;
-      const offset = options.offset ?? 0;
-      const topics = catalog.topics.slice(offset, offset + limit);
-      const selected = new Set(topics.map(topic => topic.id));
-      return {
-        generatedAt: catalog.generatedAt, scope: catalog.scope, complete: catalog.complete, freshness: catalog.freshness,
-        total: catalog.topics.length, limit, offset, nextOffset: offset + topics.length < catalog.topics.length ? offset + topics.length : null,
-        topics, edges: catalog.edges.filter(edge => selected.has(edge.child)),
-        sourceSummary: sourceSummary(catalog.sources), catalogPath: join(client.workspace, 'catalog.json'), errors: catalog.errors,
-      };
-    }
-    case 'list': return client.list(args[0] || '');
-    case 'get': return client.getMany(args);
-    case 'links': return client.links(args[0]);
-    case 'sync': return client.sync(args, { all: options.all });
-    case 'search': return client.search(args.join(' '), { scope: options.scope, limit: options.limit, offset: options.offset });
-    case 'grep': return client.grep(args.join(' '), { limit: options.limit, offset: options.offset, context: options.context, regex: options.regex, caseSensitive: options['case-sensitive'] });
+export async function run(argv,clientOptions={}){
+  const parsed=parseArgs(argv);
+  if(parsed.help)return parsed;
+  const {command,args,options}=parsed;
+  const client=createSnapshotClient({...clientOptions,...(options.workspace?{workspace:options.workspace}:{})});
+  switch(command){
+    case 'status':return client.status();
+    case 'sync':return client.sync({ifStale:options['if-stale'],refresh:options.refresh});
+    case 'catalog':return client.catalog({limit:options.limit,offset:options.offset});
+    case 'list':return client.list(args[0]||'');
+    case 'get':return client.getMany(args);
+    case 'links':return client.links(args[0]);
+    case 'search':return client.search(args.join(' '),{scope:options.scope,limit:options.limit,offset:options.offset});
+    case 'grep':return client.grep(args.join(' '),{limit:options.limit,offset:options.offset,context:options.context,regex:options.regex,caseSensitive:options['case-sensitive']});
+    case 'media':return args[0]==='get'?client.mediaGet(args[1],args[2],{variant:options.variant,refresh:options.refresh}):client.media(args[0],{all:options.all});
   }
 }
-
-export { createClient, parseArgs };
+export { createClient, createSnapshotClient, parseArgs };
 export { topicId, topicUrl } from './lib/source.mjs';
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
+    if (Number(process.versions.node.split('.')[0]) < 26) throw new Error('Node.js 26 or later is required; use a current supported stable release');
     const result = await run(process.argv.slice(2));
     console.log(result.help || JSON.stringify(result, null, 2));
     if (result.complete === false) process.exitCode = 2;

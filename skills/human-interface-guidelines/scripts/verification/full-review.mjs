@@ -61,7 +61,8 @@ export async function reviewInit(plan,evidencePath,out,options={}){
    captures.push({id:f.id,viewId:f.viewId,scenarioId:f.scenarioId,checkpoint:f.checkpoint,complete:f.complete,reason:f.reason,screenshot:f.screenshot,domPath,treeSha256:f.treeSha256});
  }
  await writeJSON(indexPath,{binding:i.binding,scope:plan.scope,platform:plan.platform,features:plan.reviewScope.features,corpus:i.corpus,captures,evidencePath:i.prepared.evidencePath});
- return {indexPath,reviewDir:dir,binding:i.binding,scope:plan.scope,counts:i.corpus.counts,captures:captures.map(({id,complete,reason,screenshot,domPath,treeSha256})=>({id,complete,reason,screenshot,domPath,treeSha256})),pending:i.corpus.units.length};
+ const {decisions}=await readDecisions(dir,i.binding,i.corpus.units);
+ return {indexPath,reviewDir:dir,binding:i.binding,scope:plan.scope,counts:i.corpus.counts,captures:captures.map(({id,complete,reason,screenshot,domPath,treeSha256})=>({id,complete,reason,screenshot,domPath,treeSha256})),pending:i.corpus.units.length-decisions.size};
 }
 async function readDecisions(dir,binding,units){
  const known=new Map(units.map(u=>[u.id,u])),decisions=new Map();

@@ -74,7 +74,7 @@ export function frameIndex(plan,evidence){
    const visualValid=screenshot?.verified===true&&!!screenshot.pixelSize;
    const viewportValid=rectValid(frame?.viewport)&&frame.viewport.width>0&&frame.viewport.height>0;
    const scale=frame?.devicePixelRatio;
-   const pixelsMatch=frame?.unit!=='css-px'||typeof scale!=='number'||(Math.abs(frame.viewport.width*scale-screenshot?.pixelSize?.width)<=1&&Math.abs(frame.viewport.height*scale-screenshot?.pixelSize?.height)<=1);
+   const pixelsMatch=frame?.unit!=='css-px'||typeof scale!=='number'||(viewportValid&&Math.abs(frame.viewport.width*scale-screenshot?.pixelSize?.width)<=1&&Math.abs(frame.viewport.height*scale-screenshot?.pixelSize?.height)<=1);
    const complete=visualValid&&tree.valid&&tree.complete&&viewportValid&&pixelsMatch&&frame.captureConsistent===true&&frame.geometryComplete===true&&!(frame.limitations||[]).length;
    frames.set(id,{id,viewId,scenarioId,checkpoint,visualValid,treeValid:tree.valid,treeSha256:tree.treeSha256??null,complete,reason:complete?null:tree.reason||(!visualValid?'Invalid screenshot':!pixelsMatch?'Screenshot and viewport dimensions differ':'Incomplete or unstable runtime capture'),screenshot,frame,treeMap:tree.map});
  }

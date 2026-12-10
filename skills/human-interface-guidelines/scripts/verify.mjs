@@ -1,38 +1,31 @@
 import { pathToFileURL } from 'node:url';
-import { resolve,dirname,join,relative,isAbsolute } from 'node:path';
-import { readFile,writeFile,mkdir,stat,realpath } from 'node:fs/promises';
+import { resolve,dirname,join } from 'node:path';
+import { readFile,writeFile,mkdir } from 'node:fs/promises';
 import { publicRules,bindSources,inventory,ruleMap,platforms } from './verification/rules.mjs';
 import { hash,validatePlan } from './verification/contract.mjs';
 import { evaluate } from './verification/engine.mjs';
 import { capture,collectBrowserView } from './verification/browser.mjs';
+import { loadVerifiedEvidence } from './verification/evidence.mjs';
+import { buildCorpus } from './verification/corpus.mjs';
+import { reviewInit,reviewBatch,fullAudit,validateFullPlan } from './verification/full-review.mjs';
 
-const HELP='HIG evidence verifier (Node.js 26+)\n\n'
- +'rules [--workspace path] [--platform ios|web|...]  List rules and local HIG source bindings\n'
- +'inventory topic [...] [--workspace path]          Discover guideline candidates in local documents\n'
- +'collector                                        Print browser-evaluation function source\n'
- +'capture plan.json out-dir [--browser chromium]    Capture rendered views and real scenarios using Playwright\n'
- +'audit plan.json evidence.json [--out report.json] Verify evidence against the pinned plan and local HIG\n'
- +'run plan.json out-dir                             Capture then audit\n'
- +'Options: --workspace <path>, --allow-remote (explicit test target), --browser <name>, --out <path>.\n'
- +'Exit: 0 scoped PASS / successful utility; 1 defect FAIL; 2 INCONCLUSIVE; 3 invalid input or execution error.\n';
+const HELP='HIG complete-corpus verification (Node.js 26+)\n\n'
+ +'rules [--workspace path] [--platform ios|web|...]   List deterministic checks and source bindings\n'
+ +'corpus [--out index.json]                           Inventory ALL synchronized HIG text and media units\n'
+ +'inventory topic [...]                              Discover candidate guidelines in a topic\n'
+ +'collector                                          Print full DOM/geometry browser collector\n'
+ +'capture plan.json out-dir                          Capture rendered views and actual interaction checkpoints\n'
+ +'audit plan.json evidence.json [--out report.json]    Automatic checks only; never final whole-corpus PASS\n'
+ +'review-init plan.json evidence.json review-dir      Freeze complete corpus, plan and paired runtime captures\n'
+ +'review-batch review-dir [--topic topic] [--limit n]  Read pending source units and actual evidence paths\n'
+ +'full-audit plan.json evidence.json review-dir       Final gate for every source disposition and paired evidence\n'
+ +'run plan.json out-dir                               Capture + automatic checks + initialize complete review\n'
+ +'Options: --workspace path, --allow-remote, --browser name, --out path, --topic topic, --limit n, --offset n, --include-reviewed.\n'
+ +'Exit: 0 final scoped PASS / utility success; 1 defect FAIL; 2 INCONCLUSIVE; 3 invalid input/execution error.\n';
 const json=async path=>JSON.parse(await readFile(path,'utf8'));
-async function verifyShot(s,base){
- if(!s||typeof s.path!=='string'||typeof s.sha256!=='string'||!/^[a-f0-9]{64}$/.test(s.sha256))return {...s,verified:false};
- try{
-   const root=await realpath(base),file=await realpath(resolve(base,s.path)),rel=relative(root,file);
-   if(rel.startsWith('..')||isAbsolute(rel)||!rel)return {...s,verified:false};
-   const st=await stat(file);if(st.size<=0||st.size>50*1024*1024)return {...s,verified:false};
-   const b=await readFile(file);
-   const png=b.length>=24&&b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))&&b.toString('ascii',12,16)==='IHDR'&&b.readUInt32BE(16)>0&&b.readUInt32BE(20)>0;
-   const jpeg=b[0]===255&&b[1]===216&&b.at(-2)===255&&b.at(-1)===217;
-   return {...s,path:file,verified:(png||jpeg)&&hash(b)===s.sha256&&(!s.bytes||s.bytes===b.length)};
- }catch{return {...s,verified:false};}
-}
 export async function audit(plan,evidencePath,{workspace,out,client}={}){
  validatePlan(plan,ruleMap,platforms);
- const evidence=await json(evidencePath),base=dirname(resolve(evidencePath));
- for(const v of evidence.views||[])v.screenshot=await verifyShot(v.screenshot,base);
- for(const s of evidence.scenarios||[])for(const c of s.checkpoints||[])c.screenshot=await verifyShot(c.screenshot,base);
+ const {evidence}=await loadVerifiedEvidence(plan,evidencePath),base=dirname(resolve(evidencePath));
  const sources=await bindSources({workspace,platform:plan.platform,additional:plan.additionalRules||[],client});
  const report=evaluate(plan,evidence,sources),path=resolve(out||join(base,'report.json'));
  await mkdir(dirname(path),{recursive:true,mode:0o700});await writeFile(path,JSON.stringify(report,null,2)+'\n',{mode:0o600});
@@ -42,7 +35,8 @@ function parse(argv){
  const args=[],options={};
  for(let i=0;i<argv.length;i++){const x=argv[i];
    if(x==='--allow-remote')options.allowRemote=true;
-   else if(['--workspace','--platform','--browser','--out'].includes(x)){const v=argv[++i];if(!v||v.startsWith('--'))throw Error(x+' requires a value');options[x.slice(2)]=v;}
+   else if(x==='--include-reviewed')options.includeReviewed=true;
+   else if(['--workspace','--platform','--browser','--out','--topic','--limit','--offset'].includes(x)){const v=argv[++i];if(!v||v.startsWith('--'))throw Error(x+' requires a value');options[x.slice(2)]=['--limit','--offset'].includes(x)?Number(v):v;}
    else if(x.startsWith('--'))throw Error('Unknown option '+x);
    else args.push(x);
  }
@@ -54,12 +48,30 @@ export async function run(argv){
  if(command==='collector'&&!rest.length)return {collector:'('+collectBrowserView.toString()+')'};
  if(command==='rules'&&!rest.length)return {rules:publicRules(),sources:await bindSources({workspace:options.workspace,platform:options.platform||'web'})};
  if(command==='inventory'&&rest.length)return inventory(rest,{workspace:options.workspace});
+ if(command==='corpus'&&!rest.length){
+   const corpus=await buildCorpus({workspace:options.workspace});
+   if(options.out){const path=resolve(options.out);await mkdir(dirname(path),{recursive:true,mode:0o700});await writeFile(path,JSON.stringify(corpus,null,2)+'\n',{mode:0o600});return {path,snapshotId:corpus.snapshotId,corpusHash:corpus.corpusHash,counts:corpus.counts,unresolvedLinks:corpus.unresolvedLinks};}
+   return {snapshotId:corpus.snapshotId,corpusHash:corpus.corpusHash,counts:corpus.counts,documents:corpus.documents,unresolvedLinks:corpus.unresolvedLinks};
+ }
+ if(command==='review-batch'&&rest.length===1)return reviewBatch(rest[0],options);
+ if(['review-init','full-audit'].includes(command)&&rest.length===3){
+   const plan=await json(rest[0]);validateFullPlan(plan);
+   if(command==='review-init')return reviewInit(plan,rest[1],rest[2],options);
+   const auto=await audit(plan,rest[1],{workspace:options.workspace,out:join(resolve(rest[2]),'automatic-report.json')});
+   return fullAudit(plan,rest[1],rest[2],{workspace:options.workspace,out:options.out,baseReport:auto.report});
+ }
  if(!['capture','audit','run'].includes(command)||rest.length!==2)throw Error(HELP);
  const plan=await json(rest[0]);validatePlan(plan,ruleMap,platforms);
- if(command==='audit')return audit(plan,rest[1],options);
- const result=await capture(plan,{out:rest[1],allowRemote:options.allowRemote,browserName:options.browser});
- if(command==='capture')return {evidencePath:result.path,views:result.evidence.views.map(v=>({id:v.id,error:v.error??null,nodes:v.nodes?.length})),scenarios:result.evidence.scenarios.map(s=>({id:s.id,error:s.error??null,checkpoints:s.checkpoints.length}))};
- return audit(plan,result.path,options);
+ if(command==='audit'){
+   const result=await audit(plan,rest[1],options);
+   return {...result,automaticVerdict:result.verdict,verdict:result.verdict==='FAIL'?'FAIL':'INCONCLUSIVE',completion:'automatic checks only; run review-init, review-batch, then full-audit'};
+ }
+ if(command==='run')validateFullPlan(plan);
+ const captured=await capture(plan,{out:rest[1],allowRemote:options.allowRemote,browserName:options.browser});
+ if(command==='capture')return {evidencePath:captured.path,views:captured.evidence.views.map(v=>({id:v.id,error:v.error??null,nodes:v.nodes?.length})),scenarios:captured.evidence.scenarios.map(s=>({id:s.id,error:s.error??null,checkpoints:s.checkpoints.length}))};
+ const auto=await audit(plan,captured.path,{workspace:options.workspace,out:join(resolve(rest[1]),'automatic-report.json')});
+ const review=await reviewInit(plan,captured.path,join(resolve(rest[1]),'full-review'),options);
+ return {verdict:auto.verdict==='FAIL'?'FAIL':'INCONCLUSIVE',automaticVerdict:auto.verdict,automaticReportPath:auto.reportPath,automaticCounts:auto.counts,evidencePath:captured.path,...review,completion:'Inspect actual screenshot and DOM evidence, submit complete source review batches, then run full-audit.'};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{

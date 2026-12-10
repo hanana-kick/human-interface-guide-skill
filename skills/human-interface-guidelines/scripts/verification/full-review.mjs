@@ -139,7 +139,7 @@ function checkExclusion(part,i){
 function sourceVisual(part,unit){
  if(unit.kind!=='source-media')return true;
  const item=part.sourceMedia;
- return !!(item&&item.inspected===true&&words(item.observation)&&unit.asset.variants?.some(v=>v.url===item.url));
+ return !!(item&&item.inspected===true&&words(item.observation)&&words(item.url)&&unit.asset.variants?.some(v=>v.url===item.url));
 }
 function judgePart(part,unit,i){
  if(!dispositions.has(part.disposition))return {status:'INCONCLUSIVE',problems:['Missing disposition']};

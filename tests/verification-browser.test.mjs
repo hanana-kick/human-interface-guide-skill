@@ -8,6 +8,9 @@ import {createRequire} from 'node:module';
 import {capture} from '../skills/human-interface-guidelines/scripts/verification/browser.mjs';
 import {audit} from '../skills/human-interface-guidelines/scripts/verify.mjs';
 import {RULES} from '../skills/human-interface-guidelines/scripts/verification/rules.mjs';
+import {loadVerifiedEvidence,frameIndex,verifiedTrace} from '../skills/human-interface-guidelines/scripts/verification/evidence.mjs';
+import {reviewInit,fullAudit} from '../skills/human-interface-guidelines/scripts/verification/full-review.mjs';
+import {createSnapshotClient} from '../skills/human-interface-guidelines/scripts/lib/snapshot.mjs';
 const fixture=(bad)=>'<!doctype html><html><head><style>'+
  'html,body{margin:0;background:#fff;color:#111;font:16px Arial} main{margin:20px;padding:16px;border:1px solid #ccc}'+
  '.row{display:flex;gap:16px;align-items:center} button{width:100px;height:44px;background:#eee;color:#111;border:1px solid #999;outline:none}button:active{background:#999}'+
@@ -37,9 +40,17 @@ test('real Chromium renders and operates both clean and defective pages; screens
  const workspace=process.env.HIG_TEST_WORKSPACE;
  for(const bad of [false,true]){
    const plan=makePlan(base+(bad?'?bad=1':''));
+   if(workspace){plan.higSnapshotId=(await createSnapshotClient({workspace}).status()).snapshotId;plan.reviewScope={features:[{id:'fixture',description:'Fixture settings and controls',state:'present',views:['screen'],scenarios:plan.scenarios.map(s=>s.id)}]};}
    const captured=await capture(plan,{out:join(out,bad?'bad':'good'),...opts});
    assert.ok(captured.evidence.views.every(v=>!v.error),JSON.stringify(captured.evidence.views.map(v=>v.error)));
    assert.ok(captured.evidence.scenarios.every(s=>!s.error),JSON.stringify(captured.evidence.scenarios));
+   const prepared=await loadVerifiedEvidence(plan,captured.path),frames=frameIndex(plan,prepared.evidence);
+   assert.ok([...frames.values()].every(f=>f.complete),JSON.stringify([...frames.values()].filter(f=>!f.complete).map(f=>({id:f.id,reason:f.reason,limitations:f.frame?.limitations}))));
+   const view=frames.get('view:screen');
+   assert.ok(view.treeMap.size>0);
+   assert.ok([...view.treeMap.values()].some(n=>n.attributes.id==='toggle'&&n.state.checked===false));
+   assert.ok([...frames.get('scenario:toggle:after').treeMap.values()].some(n=>n.attributes.id==='toggle'&&n.state.checked===true));
+   for(const id of ['toggle','tab','press'])assert.ok(verifiedTrace(plan,prepared.evidence,id,frames),id);
    const result=await audit(plan,captured.path,{workspace});
    const report=result.report,failed=new Set(report.findings.filter(x=>x.status==='FAIL').map(x=>x.rule));
    console.log(JSON.stringify({fixture:bad?'defective':'clean',verdict:report.verdict,failed:[...failed],counts:report.counts,coverage:report.coverage.filter(c=>c.status==='INCONCLUSIVE')}));
@@ -49,7 +60,16 @@ test('real Chromium renders and operates both clean and defective pages; screens
    }else{
      assert.equal(report.counts.FAIL,0,JSON.stringify(report.findings));
      for(const id of plan.requiredRules)assert.equal(report.ruleCoverage[id].status,'PASS',id);
-     if(workspace)assert.equal(report.verdict,'PASS',JSON.stringify(report.coverage));
+     if(workspace){
+       assert.equal(report.verdict,'PASS',JSON.stringify(report.coverage));
+       const reviewDir=join(out,'actual-full-review');
+       const init=await reviewInit(plan,captured.path,reviewDir,{workspace});
+       assert.ok(init.counts.documents>0);
+       assert.ok(init.captures.every(c=>c.complete));
+       const all=await fullAudit(plan,captured.path,reviewDir,{workspace,baseReport:report});
+       assert.equal(all.verdict,'INCONCLUSIVE');assert.equal(all.automaticVerdict,'PASS');assert.equal(all.counts.PENDING,init.counts.totalUnits);
+       console.log(JSON.stringify({realBrowserPairedCaptures:frames.size,fullCorpusGate:all.verdict,automaticVerdict:all.automaticVerdict,pendingUnits:all.counts.PENDING,corpus:all.corpus}));
+     }
      await rm(join(out,'good',captured.evidence.views[0].screenshot.path));
      const missing=await audit(plan,captured.path,{workspace});
      assert.equal(missing.verdict,'INCONCLUSIVE');

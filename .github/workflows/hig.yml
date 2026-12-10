@@ -1,7 +1,7 @@
 name: HIG latest stable Node tests
 on:
   push:
-    branches: [main, "test/local-snapshot"]
+    branches: [main, "test/session-hook"]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -29,7 +29,9 @@ jobs:
           export HIG_WORKSPACE="$RUNNER_TEMP/hig"
           CLI=skills/human-interface-guidelines/scripts/hig.mjs
           node "$CLI" sync > "$RUNNER_TEMP/sync.json"
-          node "$CLI" sync --if-stale > "$RUNNER_TEMP/skip.json"
+          node "$CLI" hook-config codex > "$RUNNER_TEMP/codex-hook.json"
+          node "$CLI" hook-config claude-code > "$RUNNER_TEMP/claude-hook.json"
+          printf '%s\n' '{"hook_event_name":"SessionStart","source":"startup"}' | node "$CLI" hook > "$RUNNER_TEMP/hook.json"
           node "$CLI" status > "$RUNNER_TEMP/status.json"
           node "$CLI" search "keyboard focus" > "$RUNNER_TEMP/search.json"
           node "$CLI" get layout > "$RUNNER_TEMP/get.json"
@@ -42,15 +44,17 @@ jobs:
           import {readFileSync,statSync} from 'node:fs';
           import {createSnapshotClient} from './skills/human-interface-guidelines/scripts/hig.mjs';
           const read=n=>JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/'+n+'.json','utf8'));
-          const s=read('sync'),skip=read('skip'),status=read('status'),q=read('search'),d=read('get'),m=read('media'),i=read('image'),v=read('video');
-          assert.equal(s.complete,true);assert.equal(s.mediaDownloads,0);assert.equal(skip.skipped,true);
-          assert.equal(status.stale,false);assert.equal(s.documents>=s.topics+1,true);
+          const s=read('sync'),hook=read('hook'),status=read('status'),q=read('search'),d=read('get'),m=read('media'),i=read('image'),v=read('video');
+          assert.equal(s.complete,true);assert.equal(s.mediaDownloads,0);assert.deepEqual(hook,{continue:true});
+          assert.equal(status.syncPolicy,'hook-or-manual');assert.equal(s.documents>=s.topics+1,true);
+          assert.equal(read('codex-hook').hooks.SessionStart[0].matcher,'startup|resume');
+          assert.equal(read('claude-hook').hooks.SessionStart[0].matcher,'startup|resume');
           assert.equal(q.complete,true);assert.equal(q.coverage.searchedDocuments,s.documents);
           assert.ok(d.documents[0].sections.some(x=>x.url.endsWith('#Visual-hierarchy')));
           assert.ok(m.media.some(x=>x.id==='layout-background-extention-view.png'));
           assert.ok(statSync(i.path).size>0);assert.ok(statSync(v.path).size>0);
           const c=createSnapshotClient({fetcher:()=>{throw new Error('unexpected network')}});
           await c.catalog();await c.list('components');await c.getMany(['layout']);await c.search('focus');await c.grep('focus');await c.links('layout');await c.media('layout');
-          assert.equal((await c.sync({ifStale:true})).skipped,true);
-          console.log(JSON.stringify({node:process.version,documents:s.documents,topics:s.topics,media:s.media,mediaDownloadsAtSync:s.mediaDownloads,unresolvedLinks:s.unresolvedLinks,aliases:s.aliases,searchHits:q.total,imageBytes:i.bytes,videoBytes:v.bytes,localReadsWithoutNetwork:true},null,2));
+          assert.equal((await c.status()).syncPolicy,'hook-or-manual');
+          console.log(JSON.stringify({node:process.version,documents:s.documents,topics:s.topics,media:s.media,mediaDownloadsAtSync:s.mediaDownloads,unresolvedLinks:s.unresolvedLinks,aliases:s.aliases,searchHits:q.total,imageBytes:i.bytes,videoBytes:v.bytes,localReadsWithoutNetwork:true,sessionHookSucceeded:true,unchangedSnapshotReused:status.snapshotId===s.snapshotId,syncPolicy:status.syncPolicy},null,2));
           JS

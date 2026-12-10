@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp,readFile,readdir,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSnapshotClient,run } from '../skills/human-interface-guidelines/scripts/hig.mjs';
+import { createSnapshotClient,run,parseArgs } from '../skills/human-interface-guidelines/scripts/hig.mjs';
+import { hookConfig } from '../skills/human-interface-guidelines/scripts/lib/hooks.mjs';
 import { dataUrl,markdownUrl,topicUrl,assetUrl } from '../skills/human-interface-guidelines/scripts/lib/source.mjs';
 const docId=id=>'doc://com.apple.HIG/design/human-interface-guidelines'+(id?'/'+id:'');
 const image='/images/com.apple.HIG/example@2x.png',video='/videos/com.apple.HIG/example.mp4';
@@ -37,13 +38,12 @@ async function fixture(t){
   const config={workspace,fetcher,clock:()=>new Date(now).toISOString()};
   return {workspace,records,calls,config,client:createSnapshotClient(config),advance:()=>{now+=86400001;},network:value=>{network=value;}};
 }
-test('sync includes root, all pages, anchors and metadata; fresh sync and local reads make zero requests',async t=>{
+test('sync includes root, all pages, anchors and metadata; local reads make zero requests',async t=>{
   const f=await fixture(t),c=f.client;
   assert.equal((await c.status()).initialized,false);
   const sync=await c.sync();assert.equal(sync.complete,true);assert.equal(sync.documents,2);
   assert.equal(sync.mediaDownloads,0);assert.ok(f.calls.every(x=>/\.(md|json)$/.test(x)));
   const count=f.calls.length;f.network(false);
-  assert.equal((await c.sync({ifStale:true})).skipped,true);
   assert.equal((await c.catalog()).total,1);
   assert.equal((await c.list()).topics[0].id,'layout');
   const doc=(await c.getMany(['layout#Official-heading'])).documents[0];
@@ -69,11 +69,11 @@ test('media is fetched only on request, cached within snapshot, and video works 
 test('failed sync preserves the published snapshot; changed complete sync publishes new snapshot',async t=>{
   const f=await fixture(t),c=f.client,a=await c.sync();f.advance();
   f.records.set(markdownUrl('layout'),null);
-  const failed=await c.sync({ifStale:true});assert.equal(failed.complete,false);assert.equal(failed.published,false);
-  assert.equal((await c.status()).snapshotId,a.snapshotId);assert.equal((await c.status()).stale,true);
+  const failed=await c.sync();assert.equal(failed.complete,false);assert.equal(failed.published,false);
+  assert.equal((await c.status()).snapshotId,a.snapshotId);assert.equal((await c.status()).syncedAt,a.syncedAt);
   assert.match((await c.getMany(['layout'])).documents[0].markdown,/Focus guidance/);
   f.records.set(markdownUrl('layout'),markdown('layout','Changed guidance.'));
-  const b=await c.sync({ifStale:true});assert.notEqual(b.snapshotId,a.snapshotId);
+  const b=await c.sync();assert.notEqual(b.snapshotId,a.snapshotId);
   assert.match((await c.getMany(['layout'])).documents[0].markdown,/Changed guidance/);
   assert.equal((await readdir(join(f.workspace,'snapshots'))).filter(x=>x.startsWith('.stage')).length,0);
 });
@@ -86,4 +86,54 @@ test('public CLI sync, search, pagination, status and media obey local read cont
   assert.equal((await run(['media','layout'],f.config)).media.length,2);
   assert.equal(f.calls.length,before);
   await assert.rejects(run(['search','focus','--refresh'],f.config),/not supported/);
+});
+
+test('refreshes are event driven regardless of age, reuse unchanged snapshot and never download assets',async t=>{
+  const f=await fixture(t),c=f.client;
+  const a=await c.sync(),n=f.calls.length;
+  assert.deepEqual(await run(['hook'],f.config),{continue:true});
+  assert.ok(f.calls.length>n);
+  const b=await c.status();assert.equal(b.snapshotId,a.snapshotId);
+  assert.equal(b.syncPolicy,'hook-or-manual');
+  assert.equal(Object.hasOwn(b,'stale'),false);
+  assert.equal(Object.hasOwn(b,'nextSyncAt'),false);
+  assert.equal((await readdir(join(f.workspace,'snapshots'))).length,1);
+  assert.ok(f.calls.every(url=>/\.(md|json)$/.test(url)));
+  f.advance();const before=f.calls.length;f.network(false);
+  await c.status();await c.catalog();await c.search('focus');await c.getMany(['layout']);await c.media('layout');
+  assert.equal(f.calls.length,before);
+  assert.throws(()=>parseArgs(['sync','--if-stale']),/Unknown option/);
+});
+test('hook reports an explicit nonblocking warning on failure and retains prior snapshot',async t=>{
+  const f=await fixture(t),c=f.client,a=await c.sync();f.advance();f.network(false);
+  const r=await run(['hook'],f.config);
+  assert.equal(r.continue,true);assert.match(r.systemMessage,/refresh failed/);
+  assert.ok(r.systemMessage.includes(a.syncedAt));
+  assert.equal((await c.status()).snapshotId,a.snapshotId);
+  assert.equal((await c.status()).syncedAt,a.syncedAt);
+  const g=await fixture(t);g.network(false);
+  const uninitialized=await run(['hook'],g.config);
+  assert.equal(uninitialized.continue,true);assert.match(uninitialized.systemMessage,/No usable HIG snapshot/);
+});
+test('unchanged refresh preserves media cache, advances check date and repairs damaged files',async t=>{
+  const f=await fixture(t),c=f.client,a=await c.sync(),media=await c.mediaGet('layout','example.png');f.advance();
+  const b=await c.sync();
+  assert.equal(b.unchanged,true);assert.equal(b.published,false);
+  assert.equal(a.snapshotId,b.snapshotId);assert.notEqual(a.syncedAt,b.syncedAt);assert.equal(a.publishedAt,b.publishedAt);
+  const n=f.calls.length;assert.equal((await c.mediaGet('layout','example.png')).cacheStatus,'cached');assert.equal(n,f.calls.length);
+  const doc=(await c.getMany(['layout'])).documents[0];await rm(doc.path);
+  const repair=await c.sync();assert.equal(repair.published,true);assert.notEqual(repair.snapshotId,a.snapshotId);
+  assert.equal((await c.getMany(['layout'])).complete,true);
+});
+test('generated hook configurations target only startup/resume and preserve literal paths',async t=>{
+  const f=await fixture(t),n=f.calls.length;
+  const c=await run(['hook-config','codex','--workspace',f.workspace],f.config);
+  assert.deepEqual(Object.keys(c.hooks),['SessionStart']);
+  assert.equal(c.hooks.SessionStart[0].matcher,'startup|resume');
+  assert.match(c.hooks.SessionStart[0].hooks[0].command,/hook.*--workspace/);
+  const script=join(f.workspace,"skill with apostrophe's", 'hig.mjs');
+  const claude=hookConfig('claude-code',{scriptPath:script,nodePath:process.execPath,workspace:f.workspace});
+  assert.deepEqual(claude.hooks.SessionStart[0].hooks[0].args,[script,'hook','--workspace',f.workspace]);
+  assert.equal(claude.hooks.SessionStart[0].hooks[0].onFailure,'continue');
+  assert.equal(n,f.calls.length);
 });

@@ -105,6 +105,6 @@ test('additional HIG rule has actual checkpoint assertions and reports unverifie
  e.scenarios[0].checkpoints[1].values.value='old';assert.ok(failures(evaluate(plan,e,bindings)).has('EXT-SAVE'));
 });
 test('malformed plan, duplicated group membership and unsupported scenario rule fail validation',()=>{
- const p=plans();delete p.views[0].id;
+ const p=structuredClone(plans());delete p.views[0].id;
  assert.throws(()=>validatePlan(p,ruleMap,platforms),/view ID/);
 });

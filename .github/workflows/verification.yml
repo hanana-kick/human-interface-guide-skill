@@ -1,0 +1,57 @@
+name: HIG verification
+on:
+  push:
+    branches: [main, "test/verification"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: latest
+          allow-alpha: false
+          package-manager-cache: false
+      - name: Runtime
+        run: node --version
+      - name: Deterministic rule and retrieval tests
+        run: node --test tests/*.test.mjs
+      - name: Synchronize official HIG and bind all built-in rules
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HIG_WORKSPACE="$RUNNER_TEMP/hig-verification"
+          node skills/human-interface-guidelines/scripts/hig.mjs sync > "$RUNNER_TEMP/hig-sync.json"
+          node skills/human-interface-guidelines/scripts/verify.mjs rules --platform ios > "$RUNNER_TEMP/rule-bindings.json"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const r=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/rule-bindings.json','utf8'));
+          const bad=Object.entries(r.sources.bindings).filter(([,s])=>s.state!=='matched');
+          console.log(JSON.stringify({rules:r.rules.length,matched:r.rules.length-bad.length,unmatched:bad,limits:r.sources.limits,snapshot:r.sources.snapshotId},null,2));
+          assert.equal(r.rules.length,32);
+          assert.equal(bad.length,0);
+          assert.equal(r.sources.limits.font,11);
+          assert.deepEqual(r.sources.limits.control,{width:28,height:28});
+          assert.deepEqual(r.sources.limits.button,{width:44,height:44});
+          JS
+      - name: Install browser automation for integration tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/hig-playwright" --no-audit --no-fund playwright
+          "$RUNNER_TEMP/hig-playwright/node_modules/.bin/playwright" install chromium
+      - name: Actual browser defect-detection benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HIG_PLAYWRIGHT_MODULE="$RUNNER_TEMP/hig-playwright/node_modules/playwright"
+          export HIG_TEST_WORKSPACE="$RUNNER_TEMP/hig-verification"
+          node --test tests/verification-browser.test.mjs

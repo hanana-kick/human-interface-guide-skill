@@ -12,7 +12,7 @@ const fixture=(bad)=>'<!doctype html><html><head><style>'+
  'html,body{margin:0;background:#fff;color:#111;font:16px Arial} main{margin:20px;padding:16px;border:1px solid #ccc}'+
  '.row{display:flex;gap:16px;align-items:center} button{width:100px;height:44px;background:#eee;color:#111;border:1px solid #999;outline:none}button:active{background:#999}'+
  '#clip{width:250px;overflow:hidden;white-space:nowrap}#tabrow{display:flex;gap:16px;margin-top:20px}.label{margin-top:20px}'+
- (bad?'#b{transform:translateX(-26px);width:60px;height:30px}#clip{width:60px}#low{color:#eee} #press:active{background:#eee}':'')+
+ (bad?'#b{transform:translateX(-26px);width:60px;height:30px;align-self:flex-start}#clip{width:60px}#low{color:#eee} #press:active{background:#eee}':'')+
  '</style></head><body><main id="frame"><div class="row" id="row"><button id="a">One</button><button id="b">Two</button><button id="c">Three</button></div>'+
  '<p id="clip">A reasonably long text message.</p><p id="low">Contrast sample</p>'+
  '<label class="label"><input type="checkbox" id="toggle"> Toggle</label><p id="effect" hidden>Effect enabled</p>'+

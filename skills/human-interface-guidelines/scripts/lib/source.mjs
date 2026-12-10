@@ -128,7 +128,7 @@ export function parseIndex(body, id = '') {
     seenLinks.add(link.url);
     links.push({ ...link, relation: topicIds.has(link.id) ? 'topic' : ancestorIds.has(link.id) ? 'ancestor' : 'related' });
   }
-  return { id, title: document.metadata.title, role: document.metadata.role, description: plainInline(document.abstract), url: topicUrl(id), topics, links };
+  return { id, title: document.metadata.title, role: document.metadata.role, description: plainInline(document.abstract), url: topicUrl(id), topics, links, ...doccDetails(document, id) };
 }
 
 function visibleLines(markdown) {
@@ -187,4 +187,50 @@ export function parseLinks(markdown, id = '') {
     for (const match of line.matchAll(/<((?:https:\/\/|doc:\/\/)[^\s>]+)>/g)) add(match[1], match[1]);
   }
   return links;
+}
+
+
+export function assetUrl(value) {
+  if (typeof value !== 'string' || /[\s\\?#]|%2e|%2f|%5c|%00/i.test(value)) return null;
+  const path=value.replace(/^https:\/\/developer\.apple\.com(?=\/)/i,'').replace(/^\/?(images|videos)\//,'/$1/');
+  if(!/^\/(?:images|videos)\/com\.apple\.HIG\/[a-z0-9._~@%+-]+(?:\/[a-z0-9._~@%+-]+)*$/i.test(path) || path.split('/').some(x=>x==='.'||x==='..'))return null;
+  return ORIGIN+path;
+}
+
+export function doccDetails(document,id) {
+  const refs=document.references||{},sections=[],assets=new Map();
+  let current={title:document.metadata.title,anchor:null,url:topicUrl(id),level:1};
+  function add(key,location,relation='body'){
+    const ref=refs[key];
+    if(!ref||!['image','video'].includes(ref.type))return;
+    if(!assets.has(key))assets.set(key,{id:key,type:ref.type,alt:ref.alt??null,poster:ref.poster??null,variants:(ref.variants||[]).filter(v=>typeof v.url==='string').map(v=>({url:assetUrl(v.url),original:v.url,traits:v.traits||[],svgID:v.svgID??null})),locations:[]});
+    const entry=assets.get(key),loc={section:location.title,anchor:location.anchor,sourceUrl:location.url,relation};
+    if(!entry.locations.some(x=>JSON.stringify(x)===JSON.stringify(loc)))entry.locations.push(loc);
+    if(relation!=='poster'&&typeof ref.poster==='string'&&ref.poster!==key)add(ref.poster,location,'poster');
+  }
+  function visit(node){
+    if(Array.isArray(node)){for(const child of node)visit(child);return;}
+    if(!node||typeof node!=='object')return;
+    if(node.type==='heading'&&typeof node.text==='string'&&typeof node.anchor==='string'&&node.anchor){
+      current={title:node.text,anchor:node.anchor,url:topicUrl(id)+'#'+node.anchor,level:node.level||2};sections.push(current);
+    }
+    if(['image','video'].includes(node.type)&&typeof node.identifier==='string')add(node.identifier,current);
+    for(const [key,val] of Object.entries(node))if(!['metadata','identifier','anchor'].includes(key)&&val&&typeof val==='object')visit(val);
+  }
+  visit(document.primaryContentSections||[]);
+  for(const [key,ref] of Object.entries(refs))if(['image','video'].includes(ref?.type)&&!assets.has(key))add(key,{title:document.metadata.title,anchor:null,url:topicUrl(id)},'reference');
+  return {sections,media:[...assets.values()]};
+}
+export function sectionLines(markdown,details){
+  const result=[{title:details.title,anchor:null,url:details.url,lineStart:1,level:1}],official=details.sections||[];
+  let cursor=0;
+  for(const [index,line] of markdown.replace(/\r\n?/g,'\n').split('\n').entries()){
+    const h=line.match(/^(#{2,6})\s+(.+?)\s*#*\s*$/);
+    if(!h)continue;
+    const title=h[2].replace(/[*_\x60]/g,'').trim();
+    const n=official.findIndex((s,i)=>i>=cursor&&s.title===title&&s.level===h[1].length);
+    if(n>=0){cursor=n+1;result.push({...official[n],lineStart:index+1});}
+    else result.push({title,anchor:null,url:details.url,lineStart:index+1,level:h[1].length});
+  }
+  return result;
 }

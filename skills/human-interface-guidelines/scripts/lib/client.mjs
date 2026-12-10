@@ -1,12 +1,14 @@
 import { readdir, readFile, rm } from 'node:fs/promises';
-import { tmpdir, userInfo } from 'node:os';
+import { homedir, platform } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { createHttpStore, atomicWrite } from './http.mjs';
 import { topicId, topicUrl, markdownUrl, dataUrl, parseMarkdown, parseIndex, parseLinks } from './source.mjs';
 import { searchDocuments, grepDocuments } from './search.mjs';
 
 export function defaultWorkspace() {
-  return process.env.HIG_WORKSPACE || join(tmpdir(), `apple-hig-${userInfo().username.replace(/[^a-z0-9_-]/gi, '_')}`);
+  const home = homedir();
+  const cache = platform() === 'darwin' ? join(home, 'Library', 'Caches') : platform() === 'win32' ? (process.env.LOCALAPPDATA || join(home, 'AppData', 'Local')) : (process.env.XDG_CACHE_HOME || join(home, '.cache'));
+  return process.env.HIG_WORKSPACE || join(cache, 'apple-hig');
 }
 
 function errorDetails(id, error) {
@@ -45,13 +47,13 @@ export function sourceSummary(sources) {
 export function createClient({
   workspace = defaultWorkspace(), fetcher = globalThis.fetch,
   clock = () => new Date().toISOString(), offline = false, refresh = false,
-  concurrency = 4, maxDocuments = 2000, timeoutMs = 20000,
+  concurrency = 4, maxDocuments = 2000, timeoutMs = 20000, httpWorkspace = workspace,
 } = {}) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) throw new Error('Concurrency must be between 1 and 16');
   if (!Number.isInteger(maxDocuments) || maxDocuments < 1) throw new Error('maxDocuments must be positive');
   if (offline && refresh) throw new Error('--offline and --refresh cannot be combined');
   const directory = resolve(workspace);
-  const store = createHttpStore({ workspace: directory, fetcher, clock, timeoutMs });
+  const store = createHttpStore({ workspace: resolve(httpWorkspace), fetcher, clock, timeoutMs });
   const request = (url, validate) => store.read(url, { offline, refresh, validate });
   const documentPath = id => join(directory, 'documents', `${id || '_index'}.md`);
 
@@ -127,6 +129,7 @@ export function createClient({
       const id = topicId(topic);
       const result = await request(dataUrl(id), body => parseIndex(body, id));
       const parsed = parseIndex(result.body, id);
+      await atomicWrite(join(directory, 'metadata', (id || '_index') + '.json'), JSON.stringify({ ...parsed, source: result.source }, null, 2) + '\n');
       return { source: { ...result.source, id, title: parsed.title, role: parsed.role, description: parsed.description, canonicalUrl: parsed.url }, topics: parsed.topics };
     },
 

@@ -1,11 +1,14 @@
 import { pathToFileURL } from 'node:url';
 import { createClient } from './lib/client.mjs';
 import { createSnapshotClient } from './lib/snapshot.mjs';
+import { runSessionHook, hookConfig } from './lib/hooks.mjs';
 
 const HELP = `Apple HIG local snapshot exploration (Node.js 26+)
 
-  sync [--if-stale] [--refresh]  Synchronize text and metadata (24h freshness gate optional)
-  status                         Inspect snapshot age and next sync time
+  sync [--refresh]               Explicitly synchronize text and metadata
+  hook                           Refresh on a host lifecycle event (nonblocking on errors)
+  hook-config codex|claude-code  Print registration JSON for SessionStart
+  status                         Inspect snapshot and last successful refresh
   catalog                        Browse saved topic tree
   list [topic]                   Read saved direct children
   search <keywords>              Search all saved text (BM25)
@@ -18,18 +21,18 @@ const HELP = `Apple HIG local snapshot exploration (Node.js 26+)
 
 Options: --workspace <path>, --limit <n>, --offset <n>, --context <n>,
 --regex, --case-sensitive, --scope catalog|body, --variant <trait-or-url>.
-Only sync and media get use the network. All other commands read a committed
-local snapshot. Run sync --if-stale once at task start, not per search.
+Only sync, hook and media get use the network. All other commands are local.
+No TTL or polling. Register a SessionStart hook, or run sync manually.
 JSON stdout; exit 0 success, 1 fatal/usage error, 2 partial retrieval failure.
 `;
 
-const BOOLEAN = new Set(['refresh','all','if-stale','regex','case-sensitive','help']);
+const BOOLEAN = new Set(['refresh','all','regex','case-sensitive','help']);
 const VALUES = new Set(['workspace','scope','limit','offset','context','variant']);
 const COMMON = ['workspace','help'];
 const ALLOWED = {
   catalog:[...COMMON,'limit','offset'], list:COMMON, get:COMMON, links:COMMON, status:COMMON,
   search:[...COMMON,'scope','limit','offset'], grep:[...COMMON,'regex','case-sensitive','context','limit','offset'],
-  sync:[...COMMON,'all','if-stale','refresh'], media:[...COMMON,'all','variant','refresh'],
+  sync:[...COMMON,'all','refresh'], hook:COMMON, 'hook-config':COMMON, media:[...COMMON,'all','variant','refresh'],
 };
 
 function parseArgs(argv) {
@@ -68,8 +71,9 @@ function parseArgs(argv) {
       if (!Number.isSafeInteger(options[key]) || options[key] < min || options[key] > max) throw new Error(`--${key} must be between ${min} and ${max}`);
     }
   }
-  if (['catalog','status','sync'].includes(command) && args.length || command === 'list' && args.length > 1 || command === 'links' && args.length !== 1) throw new Error(`Invalid arguments for ${command}. Use --help`);
+  if (['catalog','status','sync','hook'].includes(command) && args.length || command === 'list' && args.length > 1 || command === 'links' && args.length !== 1) throw new Error(`Invalid arguments for ${command}. Use --help`);
   if (['get','search','grep'].includes(command) && !args.length) throw new Error(`${command} requires an argument`);
+  if (command === 'hook-config' && (args.length !== 1 || !['codex','claude-code'].includes(args[0]))) throw new Error('Use hook-config codex or hook-config claude-code');
   if (command === 'media') {
     if (!args.length || (args[0] === 'get' ? args.length !== 3 : args.length !== 1)) throw new Error('Use media <topic> or media get <topic> <asset-id>');
     if (args[0] !== 'get' && (options.variant || options.refresh)) throw new Error('--variant and --refresh require media get');
@@ -83,10 +87,13 @@ export async function run(argv,clientOptions={}){
   const parsed=parseArgs(argv);
   if(parsed.help)return parsed;
   const {command,args,options}=parsed;
-  const client=createSnapshotClient({...clientOptions,...(options.workspace?{workspace:options.workspace}:{})});
+  const config={...clientOptions,...(options.workspace?{workspace:options.workspace}:{})};
+  if(command==='hook-config')return hookConfig(args[0],{workspace:options.workspace});
+  if(command==='hook')return runSessionHook(config);
+  const client=createSnapshotClient(config);
   switch(command){
     case 'status':return client.status();
-    case 'sync':return client.sync({ifStale:options['if-stale'],refresh:options.refresh});
+    case 'sync':return client.sync({refresh:options.refresh});
     case 'catalog':return client.catalog({limit:options.limit,offset:options.offset});
     case 'list':return client.list(args[0]||'');
     case 'get':return client.getMany(args);

@@ -22,14 +22,16 @@ node skills/human-interface-guidelines/scripts/hig.mjs search "keyboard focus"
 
 `sync` retrieves official topic-tree Markdown, including the root and collections, plus DocC topic relationships, exact section anchors and media metadata. It discovers additional linked documents and reports unresolved links. Legacy component paths with known canonical slugs are identified as local aliases, not verified redirects.
 
-A complete sync publishes an immutable snapshot using an atomic manifest switch. Failed syncs preserve the previous snapshot. Only `sync` and `media get` use the network. Every other command operates on the current local snapshot even when the network is unavailable. The default freshness interval is 24 hours: run `sync --if-stale` at task start or from an external scheduler. It skips all network requests when the snapshot is recent. No daemon or scheduled service is installed. `sync` forces a conditional check; `sync --refresh` bypasses validators.
+A complete sync publishes an immutable snapshot using an atomic manifest switch. Failed syncs preserve the previous snapshot. Only `sync`, `hook`, and `media get` use the network. All reads operate on the current local snapshot without network access. There is no TTL, polling, scheduled refresh, or per-task synchronization. Use the host's `SessionStart` lifecycle hook (startup/resume), or run `sync` explicitly. Unchanged sources reuse the same snapshot instead of duplicating files. `sync --refresh` bypasses HTTP validators.
 
-HTTP ETag/Last-Modified are used only by synchronization. `retrievedAt` records body download time and `checkedAt` its last HTTP validation; `syncedAt` records the published snapshot.
+HTTP ETag/Last-Modified are used only by synchronization. `retrievedAt` records body download time and `checkedAt` its last HTTP validation; `syncedAt` records the last successful full source check, and `publishedAt` records when the immutable snapshot was created. On an unchanged refresh, the manifest's check date advances while immutable per-resource records retain their original dates.
 
 | Command | Function |
 | --- | --- |
 | status | Snapshot age, sync date and freshness |
-| sync [--if-stale] [--refresh] | Synchronize the whole text corpus and metadata |
+| sync [--refresh] | Synchronize the whole text corpus and metadata |
+| hook | Lifecycle refresh; preserve previous snapshot and report failure without stopping the host |
+| hook-config codex\|claude-code | Generate registration JSON; does not edit host settings |
 | catalog | Paginated local topic tree, full catalog path |
 | list [topic] | Direct child topics |
 | search KEYWORDS [--scope catalog] | Whole-corpus BM25, or catalog-only search |
@@ -40,6 +42,18 @@ HTTP ETag/Last-Modified are used only by synchronization. `retrievedAt` records 
 | media get TOPIC ASSET-ID [--variant dark] | Download one selected image/video only |
 
 `media get` streams the selected asset to a local file and returns its original URL and path. It reuses the asset within the same snapshot and downloads on demand after a new snapshot. Images and videos are never prefetched. If the content type, URL or file size is unsupported, use the official URL instead.
+
+## Register the refresh hook
+
+From the **installed skill directory** (not a temporary clone):
+
+```sh
+node scripts/hig.mjs hook-config codex
+# Or:
+node scripts/hig.mjs hook-config claude-code
+```
+
+Merge the printed `hooks.SessionStart` entry into your agent's existing configuration and approve it through the host's hook trust mechanism. Codex uses `~/.codex/hooks.json` or project `.codex/hooks.json`; Claude Code uses `~/.claude/settings.json` or project `.claude/settings.json`. The generator does not overwrite settings or register automatically. Use `node scripts/hig.mjs hook` from other agents' lifecycle hooks. See [hook registration](skills/human-interface-guidelines/references/hooks.md).
 
 ## Storage
 

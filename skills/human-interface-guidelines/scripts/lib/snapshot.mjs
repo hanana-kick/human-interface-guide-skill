@@ -7,14 +7,13 @@ import { topicId,topicUrl,parseMarkdown,parseLinks,sectionLines } from './source
 import { searchDocuments,grepDocuments } from './search.mjs';
 import { downloadMedia } from './media.mjs';
 
-const DAY=86400000;
 const readJson=async path=>JSON.parse(await readFile(path,'utf8'));
 const digest=value=>createHash('sha256').update(value).digest('hex');
 const fileId=id=>id||'_index';
 const unique=items=>[...new Set(items)];
 const summary=({markdown,...rest})=>rest;
 
-export function createSnapshotClient({workspace=defaultWorkspace(),fetcher=globalThis.fetch,clock=()=>new Date().toISOString(),maxAgeMs=DAY,...syncOptions}={}){
+export function createSnapshotClient({workspace=defaultWorkspace(),fetcher=globalThis.fetch,clock=()=>new Date().toISOString(),...syncOptions}={}){
   const directory=resolve(workspace),pointer=join(directory,'manifest.json'),snapshots=join(directory,'snapshots');
   const age=m=>Math.max(0,Date.parse(clock())-Date.parse(m.syncedAt));
   async function current(optional=false){
@@ -23,7 +22,7 @@ export function createSnapshotClient({workspace=defaultWorkspace(),fetcher=globa
     if(m.version!==1||!/^[a-f0-9-]{36}$/.test(m.snapshotId)||!Number.isFinite(Date.parse(m.syncedAt))||!Array.isArray(m.ids))throw new Error('Invalid manifest; run sync to repair');
     return {manifest:m,path:join(snapshots,m.snapshotId)};
   }
-  function info(s){const m=s.manifest;return {snapshotId:m.snapshotId,syncedAt:m.syncedAt,ageMs:age(m),stale:age(m)>=maxAgeMs,freshness:'local-snapshot',nextSyncAt:new Date(Date.parse(m.syncedAt)+maxAgeMs).toISOString()};}
+  function info(s){const m=s.manifest;return {snapshotId:m.snapshotId,syncedAt:m.syncedAt,publishedAt:m.publishedAt||m.syncedAt,ageMs:age(m),freshness:'local-snapshot',syncPolicy:'hook-or-manual'};}
   const details=(s,id)=>readJson(join(s.path,'metadata',fileId(id)+'.json'));
   function canonical(s,raw){
     const id=topicId(raw);
@@ -54,17 +53,16 @@ export function createSnapshotClient({workspace=defaultWorkspace(),fetcher=globa
     workspace:directory,
     async status(){
       const s=await current(true);
-      if(!s)return {initialized:false,stale:true,workspace:directory,action:'Run sync first'};
+      if(!s)return {initialized:false,syncPolicy:'hook-or-manual',workspace:directory,action:'Run sync first or enable the session hook'};
       return {initialized:true,workspace:directory,...info(s),topics:s.manifest.topics,documents:s.manifest.ids.length,media:s.manifest.media,unresolvedLinks:s.manifest.unresolvedLinks};
     },
-    async sync({ifStale=false,refresh=false}={}){
+    async sync({refresh=false}={}){
       await mkdir(snapshots,{recursive:true,mode:0o700});
       const lock=join(directory,'sync.lock');
       try{await mkdir(lock,{mode:0o700});}catch(e){if(e.code==='EEXIST')throw new Error('Another sync is active. Local reads are unaffected. Remove sync.lock only after checking the prior process has exited.');throw e;}
       let stage;
       try{
         let old;try{old=await current(true);}catch{old=null;}
-        if(ifStale&&!refresh&&old&&age(old.manifest)<maxAgeMs)return {complete:true,skipped:true,...info(old),networkRequests:0};
         stage=await mkdtemp(join(snapshots,'.stage-'));
         const remote=createSyncClient({...syncOptions,workspace:stage,httpWorkspace:directory,fetcher,clock,offline:false,refresh});
         const catalog=await remote.catalog();
@@ -87,14 +85,47 @@ export function createSnapshotClient({workspace=defaultWorkspace(),fetcher=globa
             }catch(e){unresolvedLinks.push({...link,from:doc.id,reason:e.message});}
           }
         }
-        const mediaIndex=Object.create(null);let mediaCount=0;
-        for(const id of ids){const d=await readJson(join(stage,'metadata',fileId(id)+'.json'));mediaIndex[id]=d.media||[];mediaCount+=mediaIndex[id].length;}
+        const mediaIndex=Object.create(null),metadataHashes=[];let mediaCount=0;
+        for(const id of ids){
+          const d=await readJson(join(stage,'metadata',fileId(id)+'.json'));
+          mediaIndex[id]=d.media||[];mediaCount+=mediaIndex[id].length;
+          metadataHashes.push([id,d.source.sha256]);
+        }
         await atomicWrite(join(stage,'media-index.json'),JSON.stringify(mediaIndex,null,2)+'\n');
-        const snapshotId=randomUUID(),manifest={version:1,snapshotId,syncedAt:clock(),topics:catalog.topics.length,articles:catalog.topics.filter(t=>t.role==='article').length,ids,aliases,linkedDocs,unresolvedLinks,media:mediaCount};
-        await atomicWrite(join(stage,'snapshot.json'),JSON.stringify(manifest,null,2)+'\n');
-        await rename(stage,join(snapshots,snapshotId));stage=null;
+        const fingerprint=digest(JSON.stringify({
+          metadata:metadataHashes.sort((a,b)=>a[0].localeCompare(b[0])),
+          markdown:docs.map(d=>[d.id,d.source.sha256]).sort((a,b)=>a[0].localeCompare(b[0])),
+          aliases,linkedDocs,unresolvedLinks,
+        }));
+        // Do not accumulate another identical corpus on every SessionStart.
+        // Verify the existing local files before reusing its immutable snapshot.
+        let unchanged=old?.manifest.fingerprint===fingerprint;
+        if(unchanged){
+          try{
+            const priorCatalog=await readJson(join(old.path,'catalog.json'));
+            if(JSON.stringify(priorCatalog.topics)!==JSON.stringify(catalog.topics)||JSON.stringify(priorCatalog.edges)!==JSON.stringify(catalog.edges))unchanged=false;
+            if(JSON.stringify(await readJson(join(old.path,'media-index.json')))!==JSON.stringify(mediaIndex))unchanged=false;
+            for(const doc of docs){
+              if(!unchanged)break;
+              const path=join(old.path,'documents',fileId(doc.id)+'.md');
+              const [body,proof,priorMeta,newMeta]=await Promise.all([
+                readFile(path,'utf8'),readJson(path+'.json'),details(old,doc.id),readJson(join(stage,'metadata',fileId(doc.id)+'.json'))
+              ]);
+              const {source:priorSource,...priorContent}=priorMeta;
+              const {source:newSource,...newContent}=newMeta;
+              if(digest(body)!==doc.source.sha256||proof.source?.sha256!==doc.source.sha256||
+                priorSource?.sha256!==newSource.sha256||JSON.stringify(priorContent)!==JSON.stringify(newContent))unchanged=false;
+            }
+          }catch{unchanged=false;}
+        }
+        const syncedAt=clock(),snapshotId=unchanged?old.manifest.snapshotId:randomUUID();
+        const manifest={version:1,snapshotId,syncedAt,publishedAt:unchanged?(old.manifest.publishedAt||old.manifest.syncedAt):syncedAt,fingerprint,topics:catalog.topics.length,articles:catalog.topics.filter(t=>t.role==='article').length,ids,aliases,linkedDocs,unresolvedLinks,media:mediaCount};
+        if(!unchanged){
+          await atomicWrite(join(stage,'snapshot.json'),JSON.stringify(manifest,null,2)+'\n');
+          await rename(stage,join(snapshots,snapshotId));stage=null;
+        }
         await atomicWrite(pointer,JSON.stringify(manifest,null,2)+'\n');
-        return {complete:true,published:true,skipped:false,...info({manifest}),topics:manifest.topics,articles:manifest.articles,documents:ids.length,media:mediaCount,unresolvedLinks,aliases,downloaded:docs.filter(d=>d.source.cacheStatus==='downloaded').length,revalidated:docs.filter(d=>d.source.cacheStatus==='revalidated').length,mediaDownloads:0};
+        return {complete:true,published:!unchanged,unchanged,...info({manifest}),topics:manifest.topics,articles:manifest.articles,documents:ids.length,media:mediaCount,unresolvedLinks,aliases,downloaded:docs.filter(d=>d.source.cacheStatus==='downloaded').length,revalidated:docs.filter(d=>d.source.cacheStatus==='revalidated').length,mediaDownloads:0};
       }finally{if(stage)await rm(stage,{recursive:true,force:true});await rm(lock,{recursive:true,force:true});}
     },
     async catalog({limit=50,offset=0}={}){

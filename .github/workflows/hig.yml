@@ -22,10 +22,22 @@ jobs:
       - run: |
           node --version
           node --test tests/*.test.mjs
+      - name: Resolve actual Apple media origin
+        run: |
+          node --input-type=module <<'JS'
+          const origins=['https://developer.apple.com','https://developer.apple.com/tutorials','https://developer.apple.com/design','https://developer.apple.com/design/human-interface-guidelines','https://developer.apple.com/tutorials/data','https://developer.apple.com/documentation','https://docs-assets.developer.apple.com'];
+          const files=['/images/com.apple.HIG/layout-background-extention-view@2x.png','/videos/com.apple.HIG/visionos-glass-material-transition.mp4'];
+          const results=await Promise.all(origins.flatMap(base=>files.map(async p=>{try{const url=base+p;const r=await fetch(url,{method:'HEAD',redirect:'follow',signal:AbortSignal.timeout(15000)});return {url,status:r.status,final:r.url,type:r.headers.get('content-type'),length:r.headers.get('content-length')};}catch(e){return {url:base+p,error:e.message}}})));
+          console.log(JSON.stringify(results,null,2));
+          const r=await fetch('https://developer.apple.com/design/human-interface-guidelines/layout');
+          const html=await r.text();
+          console.log('HTML BASE',html.match(/<base[^>]*>/gi),'SCRIPTS',html.match(/<script[^>]*src=[^>]*>/gi)?.slice(0,12));
+          console.log('ASSET refs',html.match(/https?:[^"\s]+(?:\.png|\.mp4)/gi)?.slice(0,15));
+          JS
       - name: Live snapshot and on-demand media
         shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           export HIG_WORKSPACE="$RUNNER_TEMP/hig"
           CLI=skills/human-interface-guidelines/scripts/hig.mjs
           node "$CLI" sync > "$RUNNER_TEMP/sync.json"

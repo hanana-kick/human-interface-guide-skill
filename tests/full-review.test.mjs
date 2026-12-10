@@ -7,6 +7,7 @@ import {splitDocument,buildCorpus} from '../skills/human-interface-guidelines/sc
 import {reviewInit,reviewBatch,fullAudit,validateFullPlan} from '../skills/human-interface-guidelines/scripts/verification/full-review.mjs';
 import {loadVerifiedEvidence,frameIndex,verifiedTrace} from '../skills/human-interface-guidelines/scripts/verification/evidence.mjs';
 import {hash} from '../skills/human-interface-guidelines/scripts/verification/contract.mjs';
+import {beginGate,bindGate,recordGateReceipt,runStopHook,gateStatus} from '../skills/human-interface-guidelines/scripts/verification/gate.mjs';
 const rect={x:0,y:0,width:1,height:1};
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/w0kAAAAASUVORK5CYII=','base64');
 const url='https://developer.apple.com/design/human-interface-guidelines/layout';
@@ -202,4 +203,21 @@ test('a final FAIL requires a specific visual difference or a measured DOM asser
  assert.match(failure.reason,/Button text overlaps/);
  assert.match(failure.reason,/actual "16px"; expected eq "24px"/);
  assert.equal(report.applicability.verifiedViolationUnits,1);
+});
+
+test('completed source review receipt is rechecked; deleting actual screenshot revokes normal stop until restored',async t=>{
+ const f=await fixture(t),workspace=join(f.dir,'gate-workspace'),session='full-review-fixture',planPath=join(f.dir,'plan.json');
+ await js(planPath,f.plan);
+ await beginGate(session,'repair',{workspace});
+ const bound=await bindGate(session,f.plan,{workspace,planPath,evidencePath:f.evidencePath,reviewDir:f.reviewDir});
+ const options={workspace,check:async()=>f.audit()},payload={hook_event_name:'Stop',session_id:session,stop_hook_active:true};
+ await f.write(f.all());
+ const complete=await f.audit();assertFinal(complete,'OK');
+ await recordGateReceipt(session,bound,complete,{workspace});
+ await rm(join(f.dir,'screen.png'));
+ const missing=await runStopHook(payload,options);assert.equal(missing.decision,'block');
+ assert.equal((await gateStatus(session,workspace)).active,true);
+ await writeFile(join(f.dir,'screen.png'),png);
+ assert.deepEqual(await runStopHook(payload,options),{});
+ assert.equal((await gateStatus(session,workspace)).active,false);
 });

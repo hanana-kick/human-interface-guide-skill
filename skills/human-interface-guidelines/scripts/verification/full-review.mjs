@@ -45,7 +45,7 @@ function bindingFor(plan,corpus,prepared){
 }
 async function inputs(plan,evidencePath,{workspace,client}={}){
  const features=validateFullPlan(plan);
- const corpus=await buildCorpus({workspace,client});
+ const corpus=await buildCorpus({workspace,client,snapshotId:plan.higSnapshotId});
  if(plan.higSnapshotId!==corpus.snapshotId)throw Error('Pinned HIG snapshot differs from current snapshot; rebaseline explicitly');
  const prepared=await loadVerifiedEvidence(plan,evidencePath);
  const frames=frameIndex(plan,prepared.evidence),binding=bindingFor(plan,corpus,prepared);

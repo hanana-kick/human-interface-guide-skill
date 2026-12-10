@@ -53,7 +53,11 @@ node scripts/hig.mjs hook-config codex
 node scripts/hig.mjs hook-config claude-code
 ```
 
-Merge the printed `hooks.SessionStart` entry into your agent's existing configuration and approve it through the host's hook trust mechanism. Codex uses `~/.codex/hooks.json` or project `.codex/hooks.json`; Claude Code uses `~/.claude/settings.json` or project `.claude/settings.json`. The generator does not overwrite settings or register automatically. Use `node scripts/hig.mjs hook` from other agents' lifecycle hooks. See [hook registration](skills/human-interface-guidelines/references/hooks.md).
+Merge the printed `hooks.SessionStart` and `hooks.Stop` entries into your agent's existing configuration, replacing any prior HIG-specific entries, and approve them through the host's hook trust mechanism. Codex uses `~/.codex/hooks.json` or project `.codex/hooks.json`; Claude Code uses `~/.claude/settings.json` or project `.claude/settings.json`. The generator does not overwrite settings or register automatically. Use `node scripts/hig.mjs hook` from other agents' lifecycle hooks. See [hook registration](skills/human-interface-guidelines/references/hooks.md).
+
+## Verification completion gate
+
+For a host with the registered lifecycle hooks, the SessionStart context supplies the real session ID. The agent activates `verify.mjs guard-begin SESSION_ID repair` (or `review` for review-only), then includes `--session SESSION_ID` on `run`, `review-init`, `next` and `full-audit`. Stop independently recomputes the entire audit from actual evidence, rather than trusting a written report or agent summary. It blocks premature normal completion, disallows reducing frozen scope/criteria and requires a fresh final audit receipt. In repair mode, only a verified OK closes the gate. Review-only mode can close after every check is executed and reports observed FAIL. Host cancellation, permissions and continuation limits remain authoritative. See [hook details](skills/human-interface-guidelines/references/hooks.md).
 
 ## Verify the complete HIG corpus against a real interface
 
@@ -86,7 +90,7 @@ This is complete **source coverage with agent-assisted review**, not a claim tha
 
 Persistent per-user cache: macOS ~/Library/Caches/apple-hig, Linux $XDG_CACHE_HOME/apple-hig (or ~/.cache/apple-hig), Windows %LOCALAPPDATA%/apple-hig. Override using HIG_WORKSPACE or --workspace. Keep runtime files outside the repository.
 
-See [retrieval reference](skills/human-interface-guidelines/references/retrieval.md). Previous snapshots are retained to avoid invalidating active reads; remove older directories only when no task uses them. No Apple document or media corpus is distributed with the skill.
+See [retrieval reference](skills/human-interface-guidelines/references/retrieval.md). Previous snapshots are retained so active verifications can use their pinned immutable source; use `--snapshot ID` on local reads. Remove older directories only when no task uses them. No Apple document or media corpus is distributed with the skill.
 
 ## Tests
 

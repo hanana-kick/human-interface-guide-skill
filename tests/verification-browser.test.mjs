@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
+import {beginGate,bindGate,runStopHook,gateStatus} from '../skills/human-interface-guidelines/scripts/verification/gate.mjs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createRequire} from 'node:module';
@@ -70,7 +71,14 @@ test('real Chromium renders and operates both clean and defective pages; screens
        assert.ok(init.captures.every(c=>c.complete));
        const all=await fullAudit(plan,captured.path,reviewDir,{workspace,baseReport:report});
        assert.equal(all.ready,false);assert.equal(Object.hasOwn(all,'verdict'),false);assert.equal(all.automaticVerdict,'OK');assert.equal(all.counts.FAIL,0);assert.equal(all.applicability.unreviewedUnits,init.counts.totalUnits);assert.equal(all.coverage.completedUnits,0);assert.ok(all.nextActions.every(w=>w.steps.length));
-       console.log(JSON.stringify({realBrowserPairedCaptures:frames.size,fullCorpusReady:all.ready,automaticVerdict:all.automaticVerdict,remainingSourceWork:all.applicability.unreviewedUnits,measuredViolations:all.counts.FAIL,corpus:all.corpus}));
+       const session='browser-integration-'+process.pid,planPath=join(out,'guarded-plan.json');
+       await writeFile(planPath,JSON.stringify(plan));
+       await beginGate(session,'repair',{workspace});
+       await bindGate(session,plan,{workspace,planPath,evidencePath:captured.path,reviewDir});
+       const stopped=await runStopHook({hook_event_name:'Stop',session_id:session,stop_hook_active:true},{workspace});
+       assert.equal(stopped.decision,'block');assert.match(stopped.reason,/required operations remain/);
+       assert.equal((await gateStatus(session,workspace)).active,true);
+       console.log(JSON.stringify({stopHookBlockedPrematureCompletion:true,realBrowserPairedCaptures:frames.size,fullCorpusReady:all.ready,automaticVerdict:all.automaticVerdict,remainingSourceWork:all.applicability.unreviewedUnits,measuredViolations:all.counts.FAIL,corpus:all.corpus}));
      }
      await rm(join(out,'good',captured.evidence.views[0].screenshot.path));
      const missing=await audit(plan,captured.path,{workspace});

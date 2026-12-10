@@ -55,8 +55,8 @@ export function splitDocument(doc){
  return {units,authoredLines,coveredLines:assigned.size,metadataLines:metadata?metadata[0].split('\n').length:0};
 }
 
-export async function buildCorpus({workspace,client}={}){
- const source=client||createSnapshotClient(workspace?{workspace}:{});
+export async function buildCorpus({workspace,client,snapshotId}={}){
+ const source=client||createSnapshotClient({...(workspace?{workspace}:{}),...(snapshotId?{snapshotId}:{})});
  const status=await source.status();
  if(!status.initialized)throw Error('Initialize HIG with hig.mjs sync before review');
  const catalog=await source.catalog({limit:1});

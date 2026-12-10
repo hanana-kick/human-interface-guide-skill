@@ -28,11 +28,19 @@ const posixQuote=value=>"'"+value.replaceAll("'","'\"'\"'")+"'";
 const psQuote=value=>"'"+value.replaceAll("'","''")+"'";
 export function hookConfig(agent,{scriptPath=fileURLToPath(new URL('../hig.mjs',import.meta.url)),nodePath=process.execPath,platform=process.platform,workspace}={}){
   if(!['codex','claude-code'].includes(agent))throw new Error('Supported hook config targets: codex, claude-code');
-  const args=[resolve(scriptPath),'hook',...(workspace?['--workspace',resolve(workspace)]:[])];
-  const command=[nodePath,...args].map(posixQuote).join(' ');
-  const handler=agent==='claude-code'?{type:'command',command:nodePath,args,timeout:120,onFailure:'continue'}:{
-    type:'command',command,timeout:120,statusMessage:'Refreshing Apple HIG',
-    ...(platform==='win32'?{commandWindows:'& '+[nodePath,...args].map(psQuote).join(' ')}:{}),
+  const handler=(arguments_,statusMessage)=>{
+    const args=[resolve(scriptPath),...arguments_,...(workspace?['--workspace',resolve(workspace)]:[])];
+    const command=[nodePath,...args].map(posixQuote).join(' ');
+    return agent==='claude-code'?{type:'command',command:nodePath,args,timeout:120}:{
+      type:'command',command,timeout:120,statusMessage,
+      ...(platform==='win32'?{commandWindows:'& '+[nodePath,...args].map(psQuote).join(' ')}:{}),
+    };
   };
-  return {hooks:{SessionStart:[{matcher:'startup|resume',hooks:[handler]}]}};
+  return {hooks:{
+    SessionStart:[
+      {matcher:'startup|resume',hooks:[handler(['hook','--session-context'],'Refreshing Apple HIG')]},
+      {matcher:'clear|compact',hooks:[handler(['hook','--context-only'],'Restoring HIG verification context')]},
+    ],
+    Stop:[{hooks:[handler(['stop-hook'],'Checking HIG verification completion')]}],
+  }};
 }

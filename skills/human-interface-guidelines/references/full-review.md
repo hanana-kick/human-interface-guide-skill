@@ -2,16 +2,18 @@
 
 The complete verifier accounts for the entire synchronized HIG corpus. The automatic rules provide useful measurements; they are not the definition of all HIG. This workflow requires actual **visual observation and DOM/view-tree observation** for each applicable UI/UX requirement, with actual actions for behavioral rules.
 
-## 1. Pin source and feature scope
+## 1. Activate completion and pin source and feature scope
+
+For an approved lifecycle hook, use the session ID from SessionStart. Activate `verify.mjs guard-begin SESSION_ID repair` for implementation/fixes, or mode `review` for review-only. Pass `--session SESSION_ID` and the matching `--workspace` to run, review-init, next and full-audit. Normal completion is independently gated by the Stop hook; see [hooks](hooks.md).
 
 ```sh
 node scripts/hig.mjs status
-node scripts/verify.mjs corpus --out /tmp/hig-corpus.json
+node scripts/verify.mjs corpus --snapshot SNAPSHOT_ID --out /tmp/hig-corpus.json
 ```
 
 The corpus index includes every synchronized document, every nonblank authored Markdown line (paragraphs, headings, lists, code, table rows, media references, including non-normative content), every indexed media reference, and unresolved official links. Only the leading machine metadata and blank lines are excluded from text-line coverage. Media files themselves are not downloaded. Index counts and SHA-256 bindings detect missing or changed source units. They do not establish semantic compliance.
 
-Read and classify the complete corpus, not just hits from semantic or keyword search. For each article consider the entire applicable section, its table headers, examples, exceptions and platform conditions. Do not ignore a nonbold paragraph or a guideline with no numerical threshold. The root and collection pages also receive dispositions.
+Use the pinned snapshot ID for all `hig.mjs` reads and media retrievals via `--snapshot SNAPSHOT_ID`. The active review continues to use the exact original snapshot even if a lifecycle refresh changes the current snapshot. Read and classify the complete corpus, not just hits from semantic or keyword search. For each article consider the entire applicable section, its table headers, examples, exceptions and platform conditions. Do not ignore a nonbold paragraph or a guideline with no numerical threshold. The root and collection pages also receive dispositions.
 
 Create a plan with the normal verification fields plus:
 
@@ -175,7 +177,7 @@ The command reconstructs the pinned source corpus and validates the actual evide
 - Source and review tasks: read/restore the original text and examples, inspect the actual captures, correct the rejected review, and submit the executed check. Every submitted but invalid unit stays in the queue.
 - Measurement and scope tasks: implement a concrete measurement or runtime adapter, recover omitted features and states, and execute the same intended criterion.
 
-The loop is complete only after the required operations are exhausted. Then run:
+The loop is complete only after the required operations are exhausted. Then run (include `--session SESSION_ID` for a bound gate so a final receipt is recorded):
 
 ```sh
 node scripts/verify.mjs full-audit plan.json evidence/evidence.json evidence/full-review

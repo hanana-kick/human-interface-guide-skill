@@ -2,12 +2,14 @@ import { pathToFileURL } from 'node:url';
 import { createClient } from './lib/client.mjs';
 import { createSnapshotClient } from './lib/snapshot.mjs';
 import { runSessionHook, hookConfig } from './lib/hooks.mjs';
+import { readHookInput,sessionContext,runStopHook } from './verification/gate.mjs';
 
 const HELP = `Apple HIG local snapshot exploration (Node.js 26+)
 
   sync [--refresh]               Explicitly synchronize text and metadata
   hook                           Refresh on a host lifecycle event (nonblocking on errors)
-  hook-config codex|claude-code  Print registration JSON for SessionStart
+  stop-hook                      Verify the active session completion gate
+  hook-config codex|claude-code  Print registration JSON for SessionStart and Stop
   status                         Inspect snapshot and last successful refresh
   catalog                        Browse saved topic tree
   list [topic]                   Read saved direct children
@@ -19,20 +21,21 @@ const HELP = `Apple HIG local snapshot exploration (Node.js 26+)
   media <topic[#anchor]>          List asset metadata (optional --all)
   media get <topic> <asset-id>    Fetch one image/video (optional --variant light|dark|URL)
 
-Options: --workspace <path>, --limit <n>, --offset <n>, --context <n>,
+Options: --workspace <path>, --snapshot <id> (read-only pinned source), --limit <n>, --offset <n>, --context <n>,
 --regex, --case-sensitive, --scope catalog|body, --variant <trait-or-url>.
 Only sync, hook and media get use the network. All other commands are local.
 No TTL or polling. Register a SessionStart hook, or run sync manually.
 JSON stdout; exit 0 success, 1 fatal/usage error, 2 partial retrieval failure.
 `;
 
-const BOOLEAN = new Set(['refresh','all','regex','case-sensitive','help']);
-const VALUES = new Set(['workspace','scope','limit','offset','context','variant']);
+const BOOLEAN = new Set(['refresh','all','regex','case-sensitive','help','session-context','context-only']);
+const VALUES = new Set(['workspace','snapshot','scope','limit','offset','context','variant']);
 const COMMON = ['workspace','help'];
+const READ = [...COMMON,'snapshot'];
 const ALLOWED = {
-  catalog:[...COMMON,'limit','offset'], list:COMMON, get:COMMON, links:COMMON, status:COMMON,
-  search:[...COMMON,'scope','limit','offset'], grep:[...COMMON,'regex','case-sensitive','context','limit','offset'],
-  sync:[...COMMON,'all','refresh'], hook:COMMON, 'hook-config':COMMON, media:[...COMMON,'all','variant','refresh'],
+  catalog:[...READ,'limit','offset'], list:READ, get:READ, links:READ, status:READ,
+  search:[...READ,'scope','limit','offset'], grep:[...READ,'regex','case-sensitive','context','limit','offset'],
+  sync:[...COMMON,'all','refresh'], hook:[...COMMON,'session-context','context-only'], 'stop-hook':COMMON, 'hook-config':COMMON, media:[...READ,'all','variant','refresh'],
 };
 
 function parseArgs(argv) {
@@ -71,7 +74,7 @@ function parseArgs(argv) {
       if (!Number.isSafeInteger(options[key]) || options[key] < min || options[key] > max) throw new Error(`--${key} must be between ${min} and ${max}`);
     }
   }
-  if (['catalog','status','sync','hook'].includes(command) && args.length || command === 'list' && args.length > 1 || command === 'links' && args.length !== 1) throw new Error(`Invalid arguments for ${command}. Use --help`);
+  if (['catalog','status','sync','hook','stop-hook'].includes(command) && args.length || command === 'list' && args.length > 1 || command === 'links' && args.length !== 1) throw new Error(`Invalid arguments for ${command}. Use --help`);
   if (['get','search','grep'].includes(command) && !args.length) throw new Error(`${command} requires an argument`);
   if (command === 'hook-config' && (args.length !== 1 || !['codex','claude-code'].includes(args[0]))) throw new Error('Use hook-config codex or hook-config claude-code');
   if (command === 'media') {
@@ -87,9 +90,18 @@ export async function run(argv,clientOptions={}){
   const parsed=parseArgs(argv);
   if(parsed.help)return parsed;
   const {command,args,options}=parsed;
-  const config={...clientOptions,...(options.workspace?{workspace:options.workspace}:{})};
+  const config={...clientOptions,...(options.workspace?{workspace:options.workspace}:{}),...(options.snapshot?{snapshotId:options.snapshot}:{})};
   if(command==='hook-config')return hookConfig(args[0],{workspace:options.workspace});
-  if(command==='hook')return runSessionHook(config);
+  if(command==='hook'){
+    const refreshed=options['context-only']?{continue:true}:await runSessionHook(config);
+    if(!options['session-context']&&!options['context-only'])return refreshed;
+    try{return {...refreshed,...await sessionContext(clientOptions.hookInput||await readHookInput(),config)};}
+    catch(e){return {...refreshed,systemMessage:[refreshed.systemMessage,'HIG session gate context unavailable: '+e.message].filter(Boolean).join('; ')};}
+  }
+  if(command==='stop-hook'){
+    try{return await runStopHook(clientOptions.hookInput||await readHookInput(),config);}
+    catch(e){return {systemMessage:'HIG Stop hook could not read its event: '+e.message};}
+  }
   const client=createSnapshotClient(config);
   switch(command){
     case 'status':return client.status();

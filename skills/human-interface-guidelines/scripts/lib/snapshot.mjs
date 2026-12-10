@@ -13,13 +13,15 @@ const fileId=id=>id||'_index';
 const unique=items=>[...new Set(items)];
 const summary=({markdown,...rest})=>rest;
 
-export function createSnapshotClient({workspace=defaultWorkspace(),fetcher=globalThis.fetch,clock=()=>new Date().toISOString(),...syncOptions}={}){
+export function createSnapshotClient({workspace=defaultWorkspace(),fetcher=globalThis.fetch,clock=()=>new Date().toISOString(),snapshotId:pinnedId,...syncOptions}={}){
   const directory=resolve(workspace),pointer=join(directory,'manifest.json'),snapshots=join(directory,'snapshots');
+  if(pinnedId!==undefined&&!/^[a-f0-9-]{36}$/.test(pinnedId))throw Error('Invalid pinned HIG snapshot ID');
+  const manifestPath=pinnedId?join(snapshots,pinnedId,'snapshot.json'):pointer;
   const age=m=>Math.max(0,Date.parse(clock())-Date.parse(m.syncedAt));
   async function current(optional=false){
     let m;
-    try{m=await readJson(pointer);}catch(e){if(e.code==='ENOENT'){if(optional)return null;throw new Error('No HIG snapshot. Run sync first.');}throw e;}
-    if(m.version!==1||!/^[a-f0-9-]{36}$/.test(m.snapshotId)||!Number.isFinite(Date.parse(m.syncedAt))||!Array.isArray(m.ids))throw new Error('Invalid manifest; run sync to repair');
+    try{m=await readJson(manifestPath);}catch(e){if(e.code==='ENOENT'){if(optional)return null;throw new Error(pinnedId?'Pinned HIG snapshot is missing: '+pinnedId:'No HIG snapshot. Run sync first.');}throw e;}
+    if(m.version!==1||(pinnedId&&m.snapshotId!==pinnedId)||!/^[a-f0-9-]{36}$/.test(m.snapshotId)||!Number.isFinite(Date.parse(m.syncedAt))||!Array.isArray(m.ids))throw new Error('Invalid manifest; run sync to repair');
     return {manifest:m,path:join(snapshots,m.snapshotId)};
   }
   function info(s){const m=s.manifest;return {snapshotId:m.snapshotId,syncedAt:m.syncedAt,publishedAt:m.publishedAt||m.syncedAt,ageMs:age(m),freshness:'local-snapshot',syncPolicy:'hook-or-manual'};}
@@ -57,6 +59,7 @@ export function createSnapshotClient({workspace=defaultWorkspace(),fetcher=globa
       return {initialized:true,workspace:directory,...info(s),topics:s.manifest.topics,documents:s.manifest.ids.length,media:s.manifest.media,unresolvedLinks:s.manifest.unresolvedLinks};
     },
     async sync({refresh=false}={}){
+      if(pinnedId)throw Error('Pinned HIG snapshots are read-only; synchronize the current corpus separately');
       await mkdir(snapshots,{recursive:true,mode:0o700});
       const lock=join(directory,'sync.lock');
       try{await mkdir(lock,{mode:0o700});}catch(e){if(e.code==='EEXIST')throw new Error('Another sync is active. Local reads are unaffected. Remove sync.lock only after checking the prior process has exited.');throw e;}

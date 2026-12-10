@@ -125,16 +125,20 @@ test('unchanged refresh preserves media cache, advances check date and repairs d
   const repair=await c.sync();assert.equal(repair.published,true);assert.notEqual(repair.snapshotId,a.snapshotId);
   assert.equal((await c.getMany(['layout'])).complete,true);
 });
-test('generated hook configurations target only startup/resume and preserve literal paths',async t=>{
+test('generated hook configurations refresh only on startup/resume and register the completion gate',async t=>{
   const f=await fixture(t),n=f.calls.length;
   const c=await run(['hook-config','codex','--workspace',f.workspace],f.config);
-  assert.deepEqual(Object.keys(c.hooks),['SessionStart']);
+  assert.deepEqual(Object.keys(c.hooks),['SessionStart','Stop']);
   assert.equal(c.hooks.SessionStart[0].matcher,'startup|resume');
+  assert.equal(c.hooks.SessionStart[1].matcher,'clear|compact');
+  assert.match(c.hooks.SessionStart[1].hooks[0].command,/--context-only/);
+  assert.match(c.hooks.Stop[0].hooks[0].command,/stop-hook/);
   assert.match(c.hooks.SessionStart[0].hooks[0].command,/hook.*--workspace/);
   const script=join(f.workspace,"skill with apostrophe's", 'hig.mjs');
   const claude=hookConfig('claude-code',{scriptPath:script,nodePath:process.execPath,workspace:f.workspace});
-  assert.deepEqual(claude.hooks.SessionStart[0].hooks[0].args,[script,'hook','--workspace',f.workspace]);
-  assert.equal(claude.hooks.SessionStart[0].hooks[0].onFailure,'continue');
+  assert.deepEqual(claude.hooks.SessionStart[0].hooks[0].args,[script,'hook','--session-context','--workspace',f.workspace]);
+  assert.deepEqual(claude.hooks.Stop[0].hooks[0].args,[script,'stop-hook','--workspace',f.workspace]);
+  assert.equal(claude.hooks.Stop[0].hooks[0].timeout,120);
   assert.equal(n,f.calls.length);
 });
 
@@ -148,4 +152,21 @@ test('official renamed topic is resolved from its current change log, not skippe
  assert.equal(sync.complete,true);assert.equal(sync.aliases['spatial-interactions'],'nearby-interactions');
  assert.equal(sync.unresolvedLinks.length,0);assert.equal(sync.documents,3);
  assert.equal((await f.client.getMany(['spatial-interactions'])).documents[0].id,'nearby-interactions');
+});
+
+test('active review can read its immutable snapshot after lifecycle refresh changes current HIG',async t=>{
+ const f=await fixture(t),old=await f.client.sync();
+ f.records.set(markdownUrl('layout'),markdown('layout','New guidance after review started.'));
+ const fresh=await f.client.sync();
+ assert.notEqual(old.snapshotId,fresh.snapshotId);
+ f.network(false);const n=f.calls.length;
+ const pinned=createSnapshotClient({...f.config,snapshotId:old.snapshotId});
+ assert.equal((await pinned.status()).snapshotId,old.snapshotId);
+ assert.match((await pinned.getMany(['layout'])).documents[0].markdown,/Focus guidance/);
+ assert.match((await f.client.getMany(['layout'])).documents[0].markdown,/New guidance/);
+ const result=await run(['get','layout','--snapshot',old.snapshotId],f.config);
+ assert.match(result.documents[0].markdown,/Focus guidance/);
+ await assert.rejects(pinned.sync(),/read-only/);
+ assert.throws(()=>parseArgs(['sync','--snapshot',old.snapshotId]),/not supported/);
+ assert.equal(f.calls.length,n);
 });

@@ -234,8 +234,8 @@ function judgePart(part,unit,i){
    const info={requirement:r.requirement,mode:r.mode,featureIds:r.featureIds,observations:obs.map((o,j)=>({
      captureId:o.captureId,status:evaluations[j].status,
      ...(evaluations[j].status==='FAIL'?{reason:evaluations[j].reason,failureKind:evaluations[j].failureKind}:{}),
-     visual:o.visual?{...o.visual,status:verdicts.has(o.visual.status)?o.visual.status:'FAIL',...(verdicts.has(o.visual.status)?{}:{reason:'Missing or invalid visual verdict'})}:null,
-     dom:o.dom?{...o.dom,status:verdicts.has(o.dom.status)?o.dom.status:'FAIL',...(verdicts.has(o.dom.status)?{}:{reason:'Missing or invalid DOM verdict'})}:null
+     visual:o.visual?{...o.visual,status:verdicts.has(o.visual.status)?o.visual.status:'FAIL',...(o.visual.status==='OK'?{}:{reason:o.visual.status==='FAIL'?(words(o.visual.observation)?o.visual.observation:'Visual failure has no supporting observation'):'Missing or invalid visual verdict'})}:null,
+     dom:o.dom?{...o.dom,status:verdicts.has(o.dom.status)?o.dom.status:'FAIL',...(o.dom.status==='OK'?{}:{reason:o.dom.status==='FAIL'?(words(o.dom.observation)?o.dom.observation:'DOM failure has no supporting observation'):'Missing or invalid DOM verdict'})}:null
    })),scenarioIds:r.scenarioIds||[]};
    if(problems.length||evaluations.some(a=>a.status==='FAIL'))requirements.push(failed(problems,evaluations.some(a=>a.failureKind==='violation')?'violation':'missing-evidence',info));
    else requirements.push({...info,status:'OK',problems:[]});
@@ -311,7 +311,7 @@ export async function fullAudit(plan,evidencePath,dir,{workspace,client,baseRepo
  const automatic=baseReport?.automaticVerdict??baseReport?.verdict;
  const auto=automatic==='OK'?'OK':'FAIL';
  const gateFailures=[];
- const gate=(failureKind,reason,extra={})=>gateFailures.push({status:'FAIL',failureKind,reason,...extra});
+ const gate=(failureKind,reason,extra={})=>gateFailures.push({status:'FAIL',failureKind,reason,problems:[reason],...extra});
  if(auto==='FAIL')gate('automatic-checks',baseReport?.automaticReason||baseReport?.reason||'Automatic checks were missing or failed',{details:baseReport?.reasons||[]});
  if(!applicability.verifiedApplicableUnits)gate('no-applicable-checks','No applicable HIG requirement was successfully verified; exclusions alone cannot produce OK');
  for(const id of missingCaptures)gate('missing-evidence','Required screenshot and DOM capture is missing or invalid: '+id,{view:id});

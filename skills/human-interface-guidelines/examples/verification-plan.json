@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "platform": "web",
+  "scope": "Example: settings screen layout and notifications switch behavior in a local disposable app",
+  "views": [
+    {
+      "id": "settings-desktop",
+      "url": "http://127.0.0.1:3000/settings",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "appearance": "light",
+      "readySelector": "#settings",
+      "groups": [
+        {
+          "id": "actions",
+          "members": [
+            "#cancel",
+            "#save"
+          ],
+          "parent": "#action-row",
+          "axis": "x",
+          "minGap": 12,
+          "align": "center",
+          "equalSize": "height"
+        }
+      ]
+    },
+    {
+      "id": "settings-mobile",
+      "url": "http://127.0.0.1:3000/settings",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "appearance": "light",
+      "readySelector": "#settings"
+    }
+  ],
+  "requiredRules": [
+    "UI-OVERLAP",
+    "UI-CLIP",
+    "UI-OVERFLOW",
+    "UI-GAP",
+    "UI-ALIGN",
+    "UI-EQUAL-SIZE",
+    "UX-TOGGLE"
+  ],
+  "scenarios": [
+    {
+      "id": "notification-toggle",
+      "view": "settings-desktop",
+      "rule": "UX-TOGGLE",
+      "steps": [
+        {
+          "observe": "before",
+          "probes": {
+            "state": {
+              "selector": "#notification-switch",
+              "property": "checked"
+            },
+            "effect": {
+              "selector": "#enabled-message",
+              "property": "visible"
+            }
+          }
+        },
+        {
+          "action": "click",
+          "selector": "#notification-switch"
+        },
+        {
+          "observe": "after",
+          "probes": {
+            "state": {
+              "selector": "#notification-switch",
+              "property": "checked"
+            },
+            "effect": {
+              "selector": "#enabled-message",
+              "property": "visible"
+            }
+          }
+        },
+        {
+          "action": "click",
+          "selector": "#notification-switch"
+        },
+        {
+          "observe": "returned",
+          "probes": {
+            "state": {
+              "selector": "#notification-switch",
+              "property": "checked"
+            },
+            "effect": {
+              "selector": "#enabled-message",
+              "property": "visible"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,12 +1,12 @@
 ---
 name: human-interface-guidelines
-description: Explore Apple's Human Interface Guidelines to provide source-grounded UI and UX design guidance. Use for interface design, navigation, layout, typography, accessibility, controls, interactions, and platform-specific design decisions. Search a locally synchronized corpus, inspect official sections and media when needed, and cite original Apple links.
-compatibility: Node.js 26+ (current supported stable release) and HTTPS access for hook-triggered or explicit synchronization and on-demand media. Web tools are a fallback. No npm dependencies, API key, or embedding model.
+description: Design, implement, inspect, and repair UI/UX using Apple's Human Interface Guidelines. Use when creating or changing interfaces, layout, spacing, alignment, typography, accessibility, controls, navigation, interaction patterns, or reviewing a rendered interface. Retrieve original guidance from the local corpus and verify actual geometry and user interaction against explicit requirements; do not stop at source-code review.
+compatibility: Node.js 26+ (current supported stable release) and HTTPS access for hook-triggered or explicit synchronization and on-demand media. Web tools are a fallback. No API key or embedding model. Core retrieval and verification use Node built-ins; optional web capture requires Playwright and a browser (or use a compatible host's runtime observation tools).
 ---
 
 # Human Interface Guidelines
 
-Provide task-specific guidance, not compliance certification or visual/usability evaluation.
+Provide task-specific guidance and evidence-based verification of normal interface structure and HIG interaction patterns. Do not assign beauty scores, claim human satisfaction, or certify full HIG compliance from partial evidence.
 
 ## Start a task
 
@@ -22,6 +22,25 @@ Provide task-specific guidance, not compliance certification or visual/usability
 - Use actual original section URLs from `sourceUrl` or the document's `sections`. If no official anchor is available, cite the article URL and heading; never invent an anchor. Note unavailable linked topics.
 - Stop when each substantive decision has supporting sources or an explicit gap. Distinguish Apple's guidance from interpretations and non-Apple adaptations.
 
+## Verify implemented interfaces
+
+For design review or UI implementation tasks, read [verification](references/verification.md) before declaring the work complete. For guidance-only questions, do not run application tests.
+
+1. Identify the actual platform, target states, critical tasks, and applicable HIG articles. Retrieve the original guidance and freeze a verification plan **before** using the result to judge or tune the implementation. Include the local HIG snapshot ID, intended layout relationships, measured project/system spacing and typography contracts, expected behavior, and relevant exceptions. Do not invent universal HIG spacing values.
+2. Collect the real rendered interface at relevant viewport/window sizes, text-size and appearance settings, and states (normal, empty, loading, error, modal, disabled, and focused where applicable). Capture screenshots and runtime geometry. On web use the bundled Playwright adapter, or a host browser-evaluation tool; on native platforms use an available real accessibility/layout/interaction adapter and the normalized evidence contract. Never claim measured geometry or actual operation from source code alone.
+3. Run the deterministic verifier. In addition, visually inspect the actual screenshots for defects not observable in geometry (e.g., clipping, intentional layering, canvas content, incorrect emphasis). Use HIG's original text and visual examples. For interaction patterns run the actual user actions and observe their outcomes. Do not substitute an imagined interaction or use a hidden state mutation as a successful user action.
+4. Treat FAIL as a defect, REVIEW as an unresolved candidate requiring inspection, and INCONCLUSIVE/NOT_TESTED as missing verification, not a pass. Distinguish a literal HIG recommendation, a derived test, a project layout contract, and a non-Apple adaptation. Inspect relevant rules not covered by the built-in catalog; use the inventory and original articles, and add specific runtime assertions or explicitly report unverified conditions.
+5. When authorized to implement/fix, correct the causes, rerun the same plan and capture fresh evidence, and inspect affected adjacent states for regressions. Do not weaken the plan, change thresholds, add unjustified exceptions, omit failing screens, or merely repeat a failed test. If an original plan is incorrect, document why and rebaseline deliberately. Stop only when the required checks are supported by evidence or an unresolved blocker is accurately reported. For review-only requests, report findings instead of changing the project.
+6. Report checked scope, observed defects, fixes, evidence paths, HIG section links, and untested scope. A scoped PASS is not a claim about the whole app or human usability.
+
+```sh
+node scripts/verify.mjs rules --platform web
+node scripts/verify.mjs inventory layout buttons tab-bars
+node scripts/verify.mjs run /absolute/path/to/plan.json /absolute/path/to/evidence
+# Or audit observations captured by another runtime adapter:
+node scripts/verify.mjs audit /absolute/path/to/plan.json /absolute/path/to/evidence/evidence.json
+```
+
 ## Images and video
 
 ```sh
@@ -34,7 +53,7 @@ The media index is synchronized with the text corpus, but image/video binaries a
 
 ## Output
 
-For each material recommendation provide actionable guidance, platform and conditions, official original section link (or article link and heading), and snapshot synchronization date. Include relevant original media links when visuals matter. Paraphrase sources; do not reproduce full Apple articles. Do not claim the resulting UI passes a design or usability review.
+For each material recommendation provide actionable guidance, platform and conditions, official original section link (or article link and heading), and snapshot synchronization date. Include relevant original media links when visuals matter. Paraphrase sources; do not reproduce full Apple articles. For verification, follow the evidence workflow above and report only the checked scope.
 
 ## Commands
 
